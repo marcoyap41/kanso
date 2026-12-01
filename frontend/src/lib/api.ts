@@ -5,6 +5,7 @@ import type {
   Subtask,
   Task,
   TaskBoard,
+  Timeblock,
   TimerMode,
   User,
 } from '@/types/kanso';
@@ -429,6 +430,38 @@ export const api = {
 
   deleteMonthlyTarget: (id: number) =>
     request<{ deleted: boolean; id: number }>(`/api/monthly-targets/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getTimeblocks: (params?: { from?: string; to?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.from) query.set('from', params.from);
+    if (params?.to) query.set('to', params.to);
+    const qs = query.toString();
+    return request<{ timeblocks: Timeblock[] }>(
+      `/api/timeblocks${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  createTimeblock: (
+    payload: Omit<Timeblock, 'id' | 'user_id' | 'created_at' | 'updated_at'>
+  ) =>
+    request<Timeblock>('/api/timeblocks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateTimeblock: (
+    id: number,
+    payload: Omit<Timeblock, 'id' | 'user_id' | 'created_at' | 'updated_at'>
+  ) =>
+    request<Timeblock>(`/api/timeblocks/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTimeblock: (id: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/timeblocks/${id}`, {
       method: 'DELETE',
     }),
 };

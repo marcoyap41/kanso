@@ -2217,6 +2217,182 @@ app.delete('/api/monthly-targets/:id', authMiddleware, async (req, res) => {
   }
 });
 
+// ==================== TIMEBLOCKS ====================
+
+function parseTimeblockPayload(body) {
+  const label = typeof body?.label === 'string' ? body.label.trim() : '';
+  if (!label || label.length > 120) {
+    return { error: 'label is required (max 120 characters)' };
+  }
+
+  const rawColor =
+    typeof body?.color === 'string' && body.color.trim()
+      ? body.color.trim()
+      : '#38BDF8';
+  if (!/^#[0-9a-fA-F]{6}$/.test(rawColor)) {
+    return { error: 'color must be a 6-digit hex color (e.g. #38BDF8)' };
+  }
+
+  const startDate =
+    typeof body?.start_date === 'string' ? body.start_date.trim() : '';
+  const endDate =
+    typeof body?.end_date === 'string' ? body.end_date.trim() : '';
+  if (!isValidDateKey(startDate) || !isValidDateKey(endDate)) {
+    return { error: 'start_date and end_date must be YYYY-MM-DD' };
+  }
+  if (endDate < startDate) {
+    return { error: 'end_date must be on or after start_date' };
+  }
+
+  const rawStartTime = body?.start_time;
+  const rawEndTime = body?.end_time;
+  const hasStart =
+    rawStartTime !== undefined && rawStartTime !== null && String(rawStartTime).trim() !== '';
+  const hasEnd =
+    rawEndTime !== undefined && rawEndTime !== null && String(rawEndTime).trim() !== '';
+
+  if (hasStart !== hasEnd) {
+    return { error: 'Both start_time and end_time are required for timed timeblocks' };
+  }
+
+  let startTime = null;
+  let endTime = null;
+  if (hasStart && hasEnd) {
+    const s = String(rawStartTime).trim();
+    const e = String(rawEndTime).trim();
+    if (!isValidTimeStr(s) || !isValidTimeStr(e)) {
+      return { error: 'start_time and end_time must be 24-hour HH:MM' };
+    }
+    if (e <= s) {
+      return { error: 'end_time must be after start_time' };
+    }
+    startTime = s;
+    endTime = e;
+  }
+
+  return {
+    label,
+    color: rawColor.toUpperCase(),
+    startDate,
+    endDate,
+    startTime,
+    endTime,
+  };
+}
+
+app.get('/api/timeblocks', authMiddleware, async (req, res) => {
+  const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+  const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+
+  const conditions = ['user_id = $1'];
+  const values = [req.user.id];
+
+  if (from) {
+    if (!isValidDateKey(from)) {
+      return res.status(400).json({ error: 'Invalid from date (expected YYYY-MM-DD)' });
+    }
+    values.push(from);
+    conditions.push(`end_date >= $${values.length}`);
+  }
+
+  if (to) {
+    if (!isValidDateKey(to)) {
+      return res.status(400).json({ error: 'Invalid to date (expected YYYY-MM-DD)' });
+    }
+    values.push(to);
+    conditions.push(`start_date <= $${values.length}`);
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT id, user_id, label, color, start_date, end_date, start_time, end_time, created_at, updated_at
+       FROM calendar_timeblocks
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY start_date ASC, start_time ASC NULLS FIRST, id ASC`,
+      values
+    );
+    return res.json({ timeblocks: result.rows });
+  } catch (err) {
+    console.error('Fetch timeblocks error:', err);
+    return res.status(500).json({ error: 'Failed to load timeblocks' });
+  }
+});
+
+app.post('/api/timeblocks', authMiddleware, async (req, res) => {
+  const parsed = parseTimeblockPayload(req.body);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error });
+  }
+
+  try {
+    const result = await pool.query(
+      `INSERT INTO calendar_timeblocks (user_id, label, color, start_date, end_date, start_time, end_time)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, user_id, label, color, start_date, end_date, start_time, end_time, created_at, updated_at`,
+      [
+        req.user.id,
+        parsed.label,
+        parsed.color,
+        parsed.startDate,
+        parsed.endDate,
+        parsed.startTime,
+        parsed.endTime,
+      ]
+    );
+    return res.status(201).json(result.rows[0]);
+  } catch (err) {
+    console.error('Create timeblock error:', err);
+    return res.status(500).json({ error: 'Failed to create timeblock' });
+  }
+});
+
+app.patch('/api/timeblocks/:id', authMiddleware, async (req, res) => {
+  const blockId = parseId(req.params.id);
+  if (!blockId) {
+    return res.status(400).json({ error: 'Invalid ID' });
+  }
+
+  const parsed = parseTimeblockPayload(req.body);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error });
+  }
+
+  try {
+    const result = await pool.query(
+      `UPDATE calendar_timeblocks
+       SET label = $1, color = $2, start_date = $3, end_date = $4, start_time = $5, end_time = $6, updated_at = NOW()
+       WHERE id = $7 AND user_id = $8
+       RETURNING id, user_id, label, color, start_date, end_date, start_time, end_time, created_at, updated_at`,
+      [
+        parsed.label,
+        parsed.color,
+        parsed.startDate,
+        parsed.endDate,
+        parsed.startTime,
+        parsed.endTime,
+        blockId,
+        req.user.id,
+      ]
+    );
+    if (result.rowCount === 0) {
+      return res.status(404).json({ error: 'Timeblock not found' });
+    }
+    return res.json(result.rows[0]);
+  } catch (err) {
+    console.error('Update timeblock error:', err);
+    return res.status(500).json({ error: 'Failed to update timeblock' });
+  }
+});
+
+app.delete('/api/timeblocks/:id', authMiddleware, async (req, res) => {
+  try {
+    return await deleteOwnedItem('calendar_timeblocks', req, res);
+  } catch (err) {
+    console.error('Delete timeblock error:', err);
+    return res.status(500).json({ error: 'Failed to delete timeblock' });
+  }
+});
+
 initDb()
   .then(() => {
     app.listen(PORT, () => {

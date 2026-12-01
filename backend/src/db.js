@@ -165,6 +165,21 @@ async function initDb() {
     CREATE UNIQUE INDEX IF NOT EXISTS monthly_target_items_target_task_idx
       ON monthly_target_items (target_id, task_id) WHERE task_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS monthly_target_items_target_idx ON monthly_target_items (target_id);
+
+    CREATE TABLE IF NOT EXISTS calendar_timeblocks (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      label VARCHAR(120) NOT NULL,
+      color VARCHAR(32) NOT NULL DEFAULT '#38BDF8',
+      start_date VARCHAR(10) NOT NULL,
+      end_date VARCHAR(10) NOT NULL,
+      start_time VARCHAR(5),
+      end_time VARCHAR(5),
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS calendar_timeblocks_user_dates_idx
+      ON calendar_timeblocks (user_id, start_date, end_date);
   `);
 }
 

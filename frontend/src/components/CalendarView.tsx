@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Calendar as CalendarIcon,
   CalendarPlus,
+  CalendarRange,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -33,7 +34,12 @@ import {
   computeTargetProgress,
 } from './MonthlyTargetsModal';
 import { HierarchyPicker } from './HierarchyPicker';
-import { KansoDateInput, KansoTimeInput } from './KansoDateTimeInputs';
+import {
+  KansoDateInput,
+  KansoTimeInput,
+  formatDateKeyDDMMYYYY,
+} from './KansoDateTimeInputs';
+import { TimeblockModal } from './TimeblockModal';
 import type {
   FocusSelection,
   FocusSession,
@@ -42,6 +48,7 @@ import type {
   Subtask,
   Task,
   TaskBoard,
+  Timeblock,
   TimerMode,
 } from '@/types/kanso';
 
@@ -391,6 +398,27 @@ export function CalendarView({
   const [targetsModalBoardId, setTargetsModalBoardId] = useState<number | null>(
     null
   );
+  const [timeblocks, setTimeblocks] = useState<Timeblock[]>([]);
+  const [timeblockModalOpen, setTimeblockModalOpen] = useState(false);
+  const [editingTimeblock, setEditingTimeblock] = useState<Timeblock | null>(
+    null
+  );
+  const [tbModalStartDate, setTbModalStartDate] = useState<string>(todayKey);
+  const [tbModalEndDate, setTbModalEndDate] = useState<string>(todayKey);
+  const [tbModalDefaultMode, setTbModalDefaultMode] = useState<
+    'timed' | 'all-day'
+  >('timed');
+  const [tbDragRange, setTbDragRange] = useState<{
+    anchor: string;
+    current: string;
+    active: boolean;
+  } | null>(null);
+  const tbDragRangeRef = useRef<{
+    anchor: string;
+    current: string;
+    active: boolean;
+  } | null>(null);
+  const suppressDayClickRef = useRef(false);
   const [nowMinutes, setNowMinutes] = useState<number>(() => {
     const n = new Date();
     return n.getHours() * 60 + n.getMinutes();
@@ -616,6 +644,14 @@ export function CalendarView({
     return getMonthGridCells(anchorDateKey);
   }, [viewMode, anchorDateKey]);
 
+  const monthWeeks = useMemo(() => {
+    const weeks: Array<Array<{ dateKey: string; inMonth: boolean }>> = [];
+    for (let i = 0; i < monthGridCells.length; i += 7) {
+      weeks.push(monthGridCells.slice(i, i + 7));
+    }
+    return weeks;
+  }, [monthGridCells]);
+
   const activeMonthKey = anchorDateKey.slice(0, 7);
   const shortMonthLabel = useMemo(() => {
     const d = parseLocalDateKey(anchorDateKey);
@@ -650,6 +686,105 @@ export function CalendarView({
       setMonthlyTargets(targets);
     }
   }, [activeMonthKey, loadMonthlyTargets]);
+
+  const loadTimeblocks = useCallback(async () => {
+    try {
+      const data = await api.getTimeblocks();
+      setTimeblocks(data.timeblocks);
+    } catch (err) {
+      console.error('Failed to load timeblocks:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTimeblocks();
+  }, [loadTimeblocks]);
+
+  const openTimeblockModal = useCallback(
+    (opts?: {
+      timeblock?: Timeblock | null;
+      startDate?: string;
+      endDate?: string;
+      defaultMode?: 'timed' | 'all-day';
+    }) => {
+      setError(null);
+      setHoveredCalendarItem(null);
+      setEditingTimeblock(opts?.timeblock ?? null);
+      const fallbackDate = opts?.startDate || selectedDateKey;
+      setTbModalStartDate(fallbackDate);
+      setTbModalEndDate(opts?.endDate || fallbackDate);
+      setTbModalDefaultMode(opts?.defaultMode || 'timed');
+      setTimeblockModalOpen(true);
+    },
+    [selectedDateKey]
+  );
+
+  function startTbDateDrag(dateKey: string, e: React.MouseEvent) {
+    if (isDragMode || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button, input, a')) return;
+    const next = { anchor: dateKey, current: dateKey, active: false };
+    tbDragRangeRef.current = next;
+    setTbDragRange(next);
+  }
+
+  function moveTbDateDrag(dateKey: string) {
+    const cur = tbDragRangeRef.current;
+    if (!cur || cur.current === dateKey) return;
+    const next = {
+      ...cur,
+      current: dateKey,
+      active: cur.active || dateKey !== cur.anchor,
+    };
+    tbDragRangeRef.current = next;
+    setTbDragRange(next);
+  }
+
+  useEffect(() => {
+    if (!tbDragRange) return;
+    const handleMouseUp = () => {
+      const cur = tbDragRangeRef.current;
+      tbDragRangeRef.current = null;
+      setTbDragRange(null);
+      if (cur?.active) {
+        suppressDayClickRef.current = true;
+        window.setTimeout(() => {
+          suppressDayClickRef.current = false;
+        }, 0);
+        const [s, e] =
+          cur.anchor <= cur.current
+            ? [cur.anchor, cur.current]
+            : [cur.current, cur.anchor];
+        openTimeblockModal({
+          startDate: s,
+          endDate: e,
+          defaultMode: 'all-day',
+        });
+      }
+    };
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => window.removeEventListener('mouseup', handleMouseUp);
+  }, [tbDragRange, openTimeblockModal]);
+
+  function getTimeblocksForDate(dateKey: string): Timeblock[] {
+    return timeblocks.filter(
+      (tb) => tb.start_date <= dateKey && dateKey <= tb.end_date
+    );
+  }
+
+  async function handleDeleteTimeblockQuick(tbId: number) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteTimeblock(tbId);
+      await loadTimeblocks();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to delete timeblock'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const boardById = useMemo(() => {
     const map = new Map<number, TaskBoard>();
@@ -798,6 +933,7 @@ export function CalendarView({
   }
 
   function handleSelectDay(dateKey: string, switchToDay = false) {
+    if (suppressDayClickRef.current) return;
     setSelectedDateKey(dateKey);
     if (switchToDay) {
       setAnchorDateKey(dateKey);
@@ -1423,6 +1559,15 @@ export function CalendarView({
 
             <button
               type="button"
+              onClick={() => openTimeblockModal()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.05] hover:bg-white/[0.12] px-3.5 py-2 text-xs font-semibold text-white transition shrink-0"
+            >
+              <CalendarRange className="w-3.5 h-3.5 shrink-0" />
+              <span>Timeblock</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => openScheduleModal({ dateKey: selectedDateKey })}
               className="inline-flex items-center gap-1.5 rounded-full bg-white text-[#0A0A0C] hover:bg-zinc-200 px-3.5 py-2 text-xs font-semibold shadow-[0_0_24px_rgba(255,255,255,0.14)] transition shrink-0"
             >
@@ -1479,226 +1624,384 @@ export function CalendarView({
                 ))}
               </div>
 
-              {/* Month Grid Cells */}
-              <div className="grid grid-cols-7 gap-2">
-                {monthGridCells.map(({ dateKey, inMonth }) => {
-                  const d = parseLocalDateKey(dateKey);
-                  const isToday = dateKey === todayKey;
-                  const isSelected = dateKey === selectedDateKey;
-                  const dayItems = scheduledItemsByDate.get(dateKey) || [];
-                  const daySessions = sessionsByDate.get(dateKey) || [];
-                  const dayFocusSecs = daySessions.reduce(
-                    (sum, s) => sum + (s.duration_seconds || 0),
-                    0
+              {/* Month Grid Cells (week rows with connected highlighter overlay) */}
+              <div className={`space-y-3 ${tbDragRange?.active ? 'select-none' : ''}`}>
+                {monthWeeks.map((weekCells) => {
+                  const weekStart = weekCells[0].dateKey;
+                  const weekEnd = weekCells[weekCells.length - 1].dateKey;
+                  const weekTimeblocks = timeblocks.filter(
+                    (tb) => tb.end_date >= weekStart && tb.start_date <= weekEnd
                   );
 
-                  const isMonthDropHover =
-                    isDragMode &&
-                    dragPreview?.kind === 'month' &&
-                    dragPreview.dateKey === dateKey;
-                  const showMonthProjection = Boolean(
-                    draggedItem &&
-                      isMonthDropHover &&
-                      draggedItem.scheduled_date !== dateKey
+                  const dragBounds = tbDragRange?.active
+                    ? tbDragRange.anchor <= tbDragRange.current
+                      ? { start: tbDragRange.anchor, end: tbDragRange.current }
+                      : { start: tbDragRange.current, end: tbDragRange.anchor }
+                    : null;
+                  const weekDragOverlaps = Boolean(
+                    dragBounds &&
+                      dragBounds.end >= weekStart &&
+                      dragBounds.start <= weekEnd
                   );
-                  const maxMonthItems = showMonthProjection
-                    ? 5
-                    : isDragMode
-                      ? 6
-                      : 3;
 
                   return (
-                    <div
-                      key={dateKey}
-                      onClick={() => handleSelectDay(dateKey, false)}
-                      onDoubleClick={() => handleSelectDay(dateKey, true)}
-                      onDragOver={
-                        isDragMode
-                          ? (e) => {
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = 'move';
-                              setDragPreviewIfChanged({
-                                kind: 'month',
-                                dateKey,
-                              });
-                            }
-                          : undefined
-                      }
-                      onDragLeave={
-                        isDragMode
-                          ? (e) => {
-                              if (
-                                e.currentTarget.contains(
-                                  e.relatedTarget as Node
-                                )
-                              ) {
-                                return;
+                    <div key={weekStart} className="relative">
+                      <div className="grid grid-cols-7 gap-2">
+                        {weekCells.map(({ dateKey, inMonth }) => {
+                          const d = parseLocalDateKey(dateKey);
+                          const isToday = dateKey === todayKey;
+                          const isSelected = dateKey === selectedDateKey;
+                          const dayItems =
+                            scheduledItemsByDate.get(dateKey) || [];
+                          const daySessions = sessionsByDate.get(dateKey) || [];
+                          const dayFocusSecs = daySessions.reduce(
+                            (sum, s) => sum + (s.duration_seconds || 0),
+                            0
+                          );
+
+                          const isMonthDropHover =
+                            isDragMode &&
+                            dragPreview?.kind === 'month' &&
+                            dragPreview.dateKey === dateKey;
+                          const showMonthProjection = Boolean(
+                            draggedItem &&
+                              isMonthDropHover &&
+                              draggedItem.scheduled_date !== dateKey
+                          );
+                          const maxMonthItems = showMonthProjection
+                            ? 5
+                            : isDragMode
+                              ? 6
+                              : 3;
+
+                          return (
+                            <div
+                              key={dateKey}
+                              onMouseDown={(e) => startTbDateDrag(dateKey, e)}
+                              onMouseEnter={() => moveTbDateDrag(dateKey)}
+                              onClick={() => handleSelectDay(dateKey, false)}
+                              onDoubleClick={() =>
+                                handleSelectDay(dateKey, true)
                               }
-                              setDragPreview((prev) =>
-                                prev?.kind === 'month' &&
-                                prev.dateKey === dateKey
-                                  ? null
-                                  : prev
-                              );
-                            }
-                          : undefined
-                      }
-                      onDrop={
-                        isDragMode
-                          ? (e) => void handleDropOnDate(e, dateKey, 'keep-time')
-                          : undefined
-                      }
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          handleSelectDay(dateKey, false);
-                        }
-                      }}
-                      className={`group min-h-[102px] sm:min-h-[118px] rounded-2xl border p-2 text-left flex flex-col justify-between transition cursor-pointer ${
-                        isMonthDropHover
-                          ? 'border-sky-400/50 bg-sky-500/[0.06]'
-                          : isSelected
-                            ? 'border-white/40 bg-[#15151C]'
-                            : inMonth
-                              ? 'border-white/10 bg-[#0C0C10] hover:border-white/30'
-                              : 'border-white/[0.05] bg-[#09090C] opacity-50 hover:opacity-80'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span
-                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-mono ${
-                            isToday
-                              ? 'bg-white text-[#0A0A0C] font-bold'
-                              : isSelected
-                                ? 'bg-white/20 text-white font-semibold'
-                                : 'text-zinc-300'
-                          }`}
-                        >
-                          {d.getDate()}
-                        </span>
-
-                        <div className="flex items-center gap-1">
-                          {dayFocusSecs > 0 && (
-                            <span className="rounded-full bg-emerald-500/15 border border-emerald-400/35 px-1.5 py-0.5 text-[9px] font-mono text-emerald-300">
-                              {formatLoggedDuration(dayFocusSecs)}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openScheduleModal({ dateKey });
-                            }}
-                            title="Schedule task on this date"
-                            className="opacity-0 group-hover:opacity-100 rounded-full p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white transition"
-                          >
-                            <Plus className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="mt-1.5 space-y-1 overflow-hidden">
-                        <LayoutGroup id={`month-${dateKey}`}>
-                          <AnimatePresence initial={false}>
-                            {showMonthProjection && draggedItem && (
-                              <motion.div
-                                key={PREVIEW_ITEM_KEY}
-                                layout="position"
-                                initial={{ opacity: 0, y: -4, scale: 0.95 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: -4, scale: 0.95 }}
-                                transition={CALENDAR_SPRING}
-                                className="pointer-events-none flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] truncate border border-dashed border-sky-400/80 bg-sky-500/[0.14] shadow-[0_0_16px_rgba(56,189,248,0.2)]"
-                              >
+                              onDragOver={
+                                isDragMode
+                                  ? (e) => {
+                                      e.preventDefault();
+                                      e.dataTransfer.dropEffect = 'move';
+                                      setDragPreviewIfChanged({
+                                        kind: 'month',
+                                        dateKey,
+                                      });
+                                    }
+                                  : undefined
+                              }
+                              onDragLeave={
+                                isDragMode
+                                  ? (e) => {
+                                      if (
+                                        e.currentTarget.contains(
+                                          e.relatedTarget as Node
+                                        )
+                                      ) {
+                                        return;
+                                      }
+                                      setDragPreview((prev) =>
+                                        prev?.kind === 'month' &&
+                                        prev.dateKey === dateKey
+                                          ? null
+                                          : prev
+                                      );
+                                    }
+                                  : undefined
+                              }
+                              onDrop={
+                                isDragMode
+                                  ? (e) =>
+                                      void handleDropOnDate(
+                                        e,
+                                        dateKey,
+                                        'keep-time'
+                                      )
+                                  : undefined
+                              }
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  handleSelectDay(dateKey, false);
+                                }
+                              }}
+                              className={`group relative z-10 min-h-[102px] sm:min-h-[118px] rounded-2xl border p-2 text-left flex flex-col justify-between transition cursor-pointer ${
+                                isMonthDropHover
+                                  ? 'border-sky-400/50 bg-sky-500/[0.06]'
+                                  : isSelected
+                                    ? 'border-white/40 bg-[#15151C]'
+                                    : inMonth
+                                      ? 'border-white/10 bg-[#0C0C10] hover:border-white/30'
+                                      : 'border-white/[0.05] bg-[#09090C] opacity-50 hover:opacity-80'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
                                 <span
-                                  className="h-1.5 w-1.5 rounded-full shrink-0"
-                                  style={{
-                                    backgroundColor: draggedItem.board.color,
-                                    boxShadow: `0 0 6px ${draggedItem.board.color}80`,
-                                  }}
-                                />
-                                {draggedItem.kind === 'subtask' && (
-                                  <CornerDownRight className="w-2.5 h-2.5 text-sky-300 shrink-0" />
-                                )}
-                                <span className="truncate text-sky-100 font-medium">
-                                  {draggedItem.scheduled_time
-                                    ? `${draggedItem.scheduled_time} `
-                                    : ''}
-                                  {draggedItem.title}
-                                </span>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
-                          {dayItems
-                            .slice(0, maxMonthItems)
-                            .map((item) => (
-                              <motion.div
-                                key={item.key}
-                                layout="position"
-                                transition={CALENDAR_SPRING}
-                              >
-                                <div
-                                  draggable={isDragMode}
-                                  onDragStart={(e) => handleItemDragStart(e, item)}
-                                  onDragEnd={handleItemDragEnd}
-                                  onMouseEnter={(e) => showItemHoverCard(e, item)}
-                                  onMouseLeave={hideItemHoverCard}
-                                  className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] truncate bg-white/[0.05] border ${
-                                    item.kind === 'subtask'
-                                      ? 'border-dashed border-white/[0.14]'
-                                      : 'border-white/[0.08]'
-                                  } ${
-                                    isDragMode
-                                      ? 'cursor-grab active:cursor-grabbing hover:border-sky-400/50'
-                                      : ''
-                                  } ${
-                                    draggingItemKey === item.key
-                                      ? 'opacity-25 !border-dashed border-white/25 pointer-events-none'
-                                      : ''
+                                  className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-mono ${
+                                    isToday
+                                      ? 'bg-white text-[#0A0A0C] font-bold'
+                                      : isSelected
+                                        ? 'bg-white/20 text-white font-semibold'
+                                        : 'text-zinc-300'
                                   }`}
                                 >
-                                  {isDragMode && (
-                                    <GripVertical className="w-2.5 h-2.5 text-zinc-500 shrink-0" />
+                                  {d.getDate()}
+                                </span>
+
+                                <div className="flex items-center gap-1">
+                                  {dayFocusSecs > 0 && (
+                                    <span className="rounded-full bg-emerald-500/15 border border-emerald-400/35 px-1.5 py-0.5 text-[9px] font-mono text-emerald-300">
+                                      {formatLoggedDuration(dayFocusSecs)}
+                                    </span>
                                   )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openScheduleModal({ dateKey });
+                                    }}
+                                    title="Schedule task on this date"
+                                    className="opacity-0 group-hover:opacity-100 rounded-full p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white transition"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="mt-1.5 space-y-1 overflow-hidden">
+                                <LayoutGroup id={`month-${dateKey}`}>
+                                  <AnimatePresence initial={false}>
+                                    {showMonthProjection && draggedItem && (
+                                      <motion.div
+                                        key={PREVIEW_ITEM_KEY}
+                                        layout="position"
+                                        initial={{
+                                          opacity: 0,
+                                          y: -4,
+                                          scale: 0.95,
+                                        }}
+                                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                                        exit={{
+                                          opacity: 0,
+                                          y: -4,
+                                          scale: 0.95,
+                                        }}
+                                        transition={CALENDAR_SPRING}
+                                        className="pointer-events-none flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] truncate border border-dashed border-sky-400/80 bg-sky-500/[0.14] shadow-[0_0_16px_rgba(56,189,248,0.2)]"
+                                      >
+                                        <span
+                                          className="h-1.5 w-1.5 rounded-full shrink-0"
+                                          style={{
+                                            backgroundColor:
+                                              draggedItem.board.color,
+                                            boxShadow: `0 0 6px ${draggedItem.board.color}80`,
+                                          }}
+                                        />
+                                        {draggedItem.kind === 'subtask' && (
+                                          <CornerDownRight className="w-2.5 h-2.5 text-sky-300 shrink-0" />
+                                        )}
+                                        <span className="truncate text-sky-100 font-medium">
+                                          {draggedItem.scheduled_time
+                                            ? `${draggedItem.scheduled_time} `
+                                            : ''}
+                                          {draggedItem.title}
+                                        </span>
+                                      </motion.div>
+                                    )}
+                                  </AnimatePresence>
+                                  {dayItems
+                                    .slice(0, maxMonthItems)
+                                    .map((item) => (
+                                      <motion.div
+                                        key={item.key}
+                                        layout="position"
+                                        transition={CALENDAR_SPRING}
+                                      >
+                                        <div
+                                          draggable={isDragMode}
+                                          onDragStart={(e) =>
+                                            handleItemDragStart(e, item)
+                                          }
+                                          onDragEnd={handleItemDragEnd}
+                                          onMouseEnter={(e) =>
+                                            showItemHoverCard(e, item)
+                                          }
+                                          onMouseLeave={hideItemHoverCard}
+                                          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] truncate bg-white/[0.05] border ${
+                                            item.kind === 'subtask'
+                                              ? 'border-dashed border-white/[0.14]'
+                                              : 'border-white/[0.08]'
+                                          } ${
+                                            isDragMode
+                                              ? 'cursor-grab active:cursor-grabbing hover:border-sky-400/50'
+                                              : ''
+                                          } ${
+                                            draggingItemKey === item.key
+                                              ? 'opacity-25 !border-dashed border-white/25 pointer-events-none'
+                                              : ''
+                                          }`}
+                                        >
+                                          {isDragMode && (
+                                            <GripVertical className="w-2.5 h-2.5 text-zinc-500 shrink-0" />
+                                          )}
+                                          <span
+                                            className="h-1.5 w-1.5 rounded-full shrink-0"
+                                            style={{
+                                              backgroundColor: item.board.color,
+                                              boxShadow: `0 0 6px ${item.board.color}60`,
+                                            }}
+                                          />
+                                          {item.kind === 'subtask' && (
+                                            <CornerDownRight className="w-2.5 h-2.5 text-zinc-400 shrink-0" />
+                                          )}
+                                          <span
+                                            className={`truncate ${
+                                              item.completed
+                                                ? 'line-through text-zinc-500'
+                                                : 'text-zinc-200'
+                                            }`}
+                                          >
+                                            {item.scheduled_time
+                                              ? `${item.scheduled_time} `
+                                              : ''}
+                                            {item.title}
+                                          </span>
+                                        </div>
+                                      </motion.div>
+                                    ))}
+                                </LayoutGroup>
+                                {dayItems.length > maxMonthItems && (
+                                  <p className="text-[9px] font-mono text-zinc-500 px-1">
+                                    +{dayItems.length - maxMonthItems} more
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Connected Highlighter Pen Timeblock Overlay */}
+                      {(weekTimeblocks.length > 0 || weekDragOverlaps) && (
+                        <div className="pointer-events-none absolute inset-0 z-[15] grid grid-cols-7 gap-2">
+                          {weekTimeblocks.map((tb, idx) => {
+                            const startCol =
+                              tb.start_date <= weekStart
+                                ? 0
+                                : Math.max(
+                                    0,
+                                    weekCells.findIndex(
+                                      (c) => c.dateKey === tb.start_date
+                                    )
+                                  );
+                            const rawEndCol =
+                              tb.end_date >= weekEnd
+                                ? 6
+                                : weekCells.findIndex(
+                                    (c) => c.dateKey === tb.end_date
+                                  );
+                            const endCol = rawEndCol === -1 ? 6 : rawEndCol;
+                            const continuesLeft = tb.start_date < weekStart;
+                            const continuesRight = tb.end_date > weekEnd;
+
+                            return (
+                              <div
+                                key={`tb-week-${weekStart}-${tb.id}`}
+                                style={{
+                                  gridColumn: `${startCol + 1} / ${endCol + 2}`,
+                                  gridRow: 1,
+                                  backgroundColor: `${tb.color}1E`,
+                                  borderColor: `${tb.color}70`,
+                                  boxShadow: `inset 0 0 24px ${tb.color}14`,
+                                }}
+                                className={`relative h-full border-y-[1.5px] ${
+                                  continuesLeft
+                                    ? 'rounded-l-none border-l-0'
+                                    : 'rounded-l-2xl border-l-[2px]'
+                                } ${
+                                  continuesRight
+                                    ? 'rounded-r-none border-r-0'
+                                    : 'rounded-r-2xl border-r-[2px]'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openTimeblockModal({ timeblock: tb });
+                                  }}
+                                  title={`${tb.label}${
+                                    tb.start_time && tb.end_time
+                                      ? ` (${tb.start_time}–${tb.end_time})`
+                                      : ' (All day)'
+                                  } — Click to edit`}
+                                  style={{
+                                    borderColor: `${tb.color}85`,
+                                    top: `${-10 + (idx % 2) * 18}px`,
+                                  }}
+                                  className="pointer-events-auto absolute left-2.5 inline-flex max-w-[calc(100%-20px)] items-center gap-1 rounded-full border bg-[#0C0C10]/95 px-2 py-0.5 text-[10px] font-semibold text-white shadow-md hover:brightness-125 transition"
+                                >
                                   <span
                                     className="h-1.5 w-1.5 rounded-full shrink-0"
-                                    style={{
-                                      backgroundColor: item.board.color,
-                                      boxShadow: `0 0 6px ${item.board.color}60`,
-                                    }}
+                                    style={{ backgroundColor: tb.color }}
                                   />
-                                  {item.kind === 'subtask' && (
-                                    <CornerDownRight className="w-2.5 h-2.5 text-zinc-400 shrink-0" />
+                                  <span className="truncate">{tb.label}</span>
+                                  {tb.start_time && tb.end_time && (
+                                    <span className="text-[9px] font-mono text-zinc-400 shrink-0">
+                                      {tb.start_time}–{tb.end_time}
+                                    </span>
                                   )}
-                                  <span
-                                    className={`truncate ${
-                                      item.completed
-                                        ? 'line-through text-zinc-500'
-                                        : 'text-zinc-200'
-                                    }`}
-                                  >
-                                    {item.scheduled_time
-                                      ? `${item.scheduled_time} `
-                                      : ''}
-                                    {item.title}
-                                  </span>
-                                </div>
-                              </motion.div>
-                            ))}
-                        </LayoutGroup>
-                        {dayItems.length > maxMonthItems && (
-                          <p className="text-[9px] font-mono text-zinc-500 px-1">
-                            +{dayItems.length - maxMonthItems} more
-                          </p>
-                        )}
-                      </div>
+                                </button>
+                              </div>
+                            );
+                          })}
+
+                          {weekDragOverlaps && dragBounds && (
+                            <div
+                              style={{
+                                gridColumn: `${
+                                  (dragBounds.start <= weekStart
+                                    ? 0
+                                    : Math.max(
+                                        0,
+                                        weekCells.findIndex(
+                                          (c) => c.dateKey === dragBounds.start
+                                        )
+                                      )) + 1
+                                } / ${
+                                  (dragBounds.end >= weekEnd
+                                    ? 6
+                                    : Math.max(
+                                        0,
+                                        weekCells.findIndex(
+                                          (c) => c.dateKey === dragBounds.end
+                                        )
+                                      )) + 2
+                                }`,
+                                gridRow: 1,
+                              }}
+                              className="relative h-full rounded-2xl border-[1.5px] border-dashed border-sky-400/85 bg-sky-400/[0.16] shadow-[0_0_24px_rgba(56,189,248,0.18)]"
+                            >
+                              <span className="absolute -top-2.5 left-2.5 inline-flex items-center gap-1 rounded-full border border-sky-400/80 bg-[#0C0C10]/95 px-2 py-0.5 text-[10px] font-semibold text-sky-200 shadow-md">
+                                New timeblock
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
               <p className="mt-3 text-[11px] text-zinc-500 text-right">
-                Click a day to inspect · Double-click to open Day timeline
+                Click a day to inspect · Drag across dates to timeblock ·
+                Double-click to open Day timeline
               </p>
             </div>
           ) : (
@@ -1707,10 +2010,140 @@ export function CalendarView({
               {/* Column Headers + All-Day Unslotted Strip */}
               <div className="overflow-x-auto">
                 <div
-                  className={
+                  className={`${
                     viewMode === 'week' ? 'min-w-[680px]' : 'w-full'
-                  }
+                  } ${tbDragRange?.active ? 'select-none' : ''}`}
                 >
+                  {/* Connected All-Day / Multi-Day Timeblock Highlighter Strip */}
+                  {(() => {
+                    const spanStart = timelineDays[0];
+                    const spanEnd = timelineDays[timelineDays.length - 1];
+                    const connectedBlocks = timeblocks.filter(
+                      (tb) =>
+                        !tb.start_time &&
+                        tb.end_date >= spanStart &&
+                        tb.start_date <= spanEnd
+                    );
+                    const dragBounds = tbDragRange?.active
+                      ? tbDragRange.anchor <= tbDragRange.current
+                        ? {
+                            start: tbDragRange.anchor,
+                            end: tbDragRange.current,
+                          }
+                        : {
+                            start: tbDragRange.current,
+                            end: tbDragRange.anchor,
+                          }
+                      : null;
+                    const showDragStrip = Boolean(
+                      dragBounds &&
+                        dragBounds.end >= spanStart &&
+                        dragBounds.start <= spanEnd
+                    );
+
+                    if (connectedBlocks.length === 0 && !showDragStrip) {
+                      return null;
+                    }
+
+                    return (
+                      <div className="border-b border-white/[0.08] bg-[#111116] py-1.5 space-y-1">
+                        {connectedBlocks.map((tb) => {
+                          const startCol =
+                            tb.start_date <= spanStart
+                              ? 0
+                              : Math.max(
+                                  0,
+                                  timelineDays.indexOf(tb.start_date)
+                                );
+                          const rawEndCol =
+                            tb.end_date >= spanEnd
+                              ? timelineDays.length - 1
+                              : timelineDays.indexOf(tb.end_date);
+                          const endCol =
+                            rawEndCol === -1
+                              ? timelineDays.length - 1
+                              : rawEndCol;
+                          const continuesLeft = tb.start_date < spanStart;
+                          const continuesRight = tb.end_date > spanEnd;
+
+                          return (
+                            <div
+                              key={`tb-span-${tb.id}`}
+                              className="grid items-center"
+                              style={{
+                                gridTemplateColumns: `56px repeat(${timelineDays.length}, minmax(0, 1fr))`,
+                              }}
+                            >
+                              <div />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openTimeblockModal({ timeblock: tb })
+                                }
+                                title={`${tb.label} — Click to edit`}
+                                style={{
+                                  gridColumn: `${startCol + 2} / ${endCol + 3}`,
+                                  backgroundColor: `${tb.color}24`,
+                                  borderColor: `${tb.color}70`,
+                                }}
+                                className={`mx-1 flex items-center gap-1.5 border-y px-2.5 py-1 text-[11px] text-left hover:brightness-125 transition ${
+                                  continuesLeft
+                                    ? 'rounded-l-none border-l-0 ml-0'
+                                    : 'rounded-l-xl border-l-[2px]'
+                                } ${
+                                  continuesRight
+                                    ? 'rounded-r-none border-r-0 mr-0'
+                                    : 'rounded-r-xl border-r-[2px]'
+                                }`}
+                              >
+                                <span
+                                  className="h-2 w-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: tb.color }}
+                                />
+                                <span className="truncate font-semibold text-white">
+                                  {tb.label}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })}
+
+                        {showDragStrip && dragBounds && (
+                          <div
+                            className="grid items-center"
+                            style={{
+                              gridTemplateColumns: `56px repeat(${timelineDays.length}, minmax(0, 1fr))`,
+                            }}
+                          >
+                            <div />
+                            <div
+                              style={{
+                                gridColumn: `${
+                                  (dragBounds.start <= spanStart
+                                    ? 0
+                                    : Math.max(
+                                        0,
+                                        timelineDays.indexOf(dragBounds.start)
+                                      )) + 2
+                                } / ${
+                                  (dragBounds.end >= spanEnd
+                                    ? timelineDays.length - 1
+                                    : Math.max(
+                                        0,
+                                        timelineDays.indexOf(dragBounds.end)
+                                      )) + 3
+                                }`,
+                              }}
+                              className="mx-1 rounded-xl border border-dashed border-sky-400/80 bg-sky-400/[0.16] px-2.5 py-1 text-[11px] font-semibold text-sky-200"
+                            >
+                              New timeblock
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   <div
                     className="grid border-b border-white/[0.08] bg-[#14141A]"
                     style={{
@@ -1744,10 +2177,28 @@ export function CalendarView({
                             !draggedItem.scheduled_time
                           )
                       );
+                      const dragBounds = tbDragRange?.active
+                        ? tbDragRange.anchor <= tbDragRange.current
+                          ? {
+                              start: tbDragRange.anchor,
+                              end: tbDragRange.current,
+                            }
+                          : {
+                              start: tbDragRange.current,
+                              end: tbDragRange.anchor,
+                            }
+                        : null;
+                      const isInTbDrag = Boolean(
+                        dragBounds &&
+                          dayKey >= dragBounds.start &&
+                          dayKey <= dragBounds.end
+                      );
 
                       return (
                         <div
                           key={dayKey}
+                          onMouseDown={(e) => startTbDateDrag(dayKey, e)}
+                          onMouseEnter={() => moveTbDateDrag(dayKey)}
                           onClick={() => handleSelectDay(dayKey, false)}
                           onDragOver={
                             isDragMode
@@ -1787,11 +2238,13 @@ export function CalendarView({
                               : undefined
                           }
                           className={`border-r last:border-r-0 border-white/[0.06] p-2.5 cursor-pointer transition ${
-                            isAllDayDropHover
-                              ? 'bg-sky-500/[0.06] ring-1 ring-inset ring-sky-400/40'
-                              : isSelected
-                                ? 'bg-white/[0.05]'
-                                : 'hover:bg-white/[0.02]'
+                            isInTbDrag
+                              ? 'bg-sky-400/[0.14]'
+                              : isAllDayDropHover
+                                ? 'bg-sky-500/[0.06] ring-1 ring-inset ring-sky-400/40'
+                                : isSelected
+                                  ? 'bg-white/[0.05]'
+                                  : 'hover:bg-white/[0.02]'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-1 mb-1.5">
@@ -1993,6 +2446,9 @@ export function CalendarView({
                         const slottedItems = (
                           scheduledItemsByDate.get(dayKey) || []
                         ).filter((item) => Boolean(item.scheduled_time));
+                        const timedTimeblocks = getTimeblocksForDate(
+                          dayKey
+                        ).filter((tb) => Boolean(tb.start_time && tb.end_time));
                         const daySessions = sessionsByDate.get(dayKey) || [];
                         const baselinePositioned =
                           draggedItem &&
@@ -2139,6 +2595,56 @@ export function CalendarView({
                                       : 'hover:bg-white/[0.035]'
                                   }`}
                                 />
+                              );
+                            })}
+
+                            {/* Timed Timeblock Background Zones */}
+                            {timedTimeblocks.map((tb) => {
+                              const startMin = parseTimeToMinutes(
+                                tb.start_time!
+                              );
+                              const endMin = parseTimeToMinutes(tb.end_time!);
+                              const topPx = (startMin / 60) * HOUR_HEIGHT;
+                              const heightPx = Math.max(
+                                24,
+                                ((endMin - startMin) / 60) * HOUR_HEIGHT
+                              );
+
+                              return (
+                                <div
+                                  key={`tb-timed-${tb.id}`}
+                                  style={{
+                                    top: `${topPx}px`,
+                                    height: `${heightPx}px`,
+                                    backgroundColor: `${tb.color}18`,
+                                    borderColor: `${tb.color}35`,
+                                    borderLeftColor: tb.color,
+                                  }}
+                                  className="pointer-events-none absolute inset-x-1 z-[5] rounded-xl border border-l-[3px] overflow-hidden"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openTimeblockModal({ timeblock: tb });
+                                    }}
+                                    title={`${tb.label} (${tb.start_time}–${tb.end_time}) — Click to edit`}
+                                    style={{
+                                      backgroundColor: `${tb.color}28`,
+                                      color: '#FFFFFF',
+                                    }}
+                                    className="pointer-events-auto m-1 inline-flex max-w-[calc(100%-8px)] items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold backdrop-blur-sm hover:brightness-125 transition"
+                                  >
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                                      style={{ backgroundColor: tb.color }}
+                                    />
+                                    <span className="truncate">{tb.label}</span>
+                                    <span className="text-[9px] font-mono text-white/75 shrink-0">
+                                      {tb.start_time}–{tb.end_time}
+                                    </span>
+                                  </button>
+                                </div>
                               );
                             })}
 
@@ -2555,6 +3061,97 @@ export function CalendarView({
                 </div>
               )}
             </div>
+
+            {/* Timeblocks on Selected Date */}
+            {(() => {
+              const selectedDayTimeblocks =
+                getTimeblocksForDate(selectedDateKey);
+              return (
+                <div className="mt-5">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-xs font-semibold text-zinc-300">
+                      Timeblocks ({selectedDayTimeblocks.length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => openTimeblockModal()}
+                      className="text-xs font-medium text-zinc-400 hover:text-white transition"
+                    >
+                      + Add
+                    </button>
+                  </div>
+
+                  {selectedDayTimeblocks.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-white/15 py-3 px-3 text-center text-xs text-zinc-500">
+                      No timeblocks covering{' '}
+                      {formatShortDateLabel(selectedDateKey)}.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {selectedDayTimeblocks.map((tb) => {
+                        const isMultiDay = tb.start_date !== tb.end_date;
+                        return (
+                          <div
+                            key={`tb-side-${tb.id}`}
+                            style={{
+                              borderColor: `${tb.color}45`,
+                              backgroundColor: `${tb.color}14`,
+                            }}
+                            className="group flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openTimeblockModal({ timeblock: tb })
+                              }
+                              className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                            >
+                              <span
+                                className="h-2.5 w-2.5 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: tb.color,
+                                  boxShadow: `0 0 6px ${tb.color}70`,
+                                }}
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-white truncate">
+                                  {tb.label}
+                                </p>
+                                <p className="text-[10px] font-mono text-zinc-300/80">
+                                  {tb.start_time && tb.end_time
+                                    ? `${tb.start_time} – ${tb.end_time}`
+                                    : 'All day'}
+                                  {isMultiDay
+                                    ? ` · ${formatDateKeyDDMMYYYY(
+                                        tb.start_date
+                                      )} → ${formatDateKeyDDMMYYYY(
+                                        tb.end_date
+                                      )}`
+                                    : ''}
+                                </p>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleDeleteTimeblockQuick(tb.id)
+                              }
+                              title="Delete timeblock"
+                              aria-label={`Delete ${tb.label}`}
+                              className="opacity-70 group-hover:opacity-100 rounded-lg p-1 text-zinc-400 hover:bg-rose-500/20 hover:text-rose-300 transition shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Scheduled Tasks & Subtasks on Selected Date */}
             <div className="mt-5">
@@ -3628,6 +4225,16 @@ export function CalendarView({
         onRefreshHierarchy={onRefresh}
         onStartWork={onStartWork}
         onGoToTaskManagement={onGoToTaskManagement}
+      />
+
+      <TimeblockModal
+        open={timeblockModalOpen}
+        initialDateKey={tbModalStartDate}
+        initialEndDateKey={tbModalEndDate}
+        initialMode={tbModalDefaultMode}
+        initialTimeblock={editingTimeblock}
+        onClose={() => setTimeblockModalOpen(false)}
+        onSaved={loadTimeblocks}
       />
     </div>
   );

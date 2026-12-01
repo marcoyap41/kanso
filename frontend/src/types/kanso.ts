@@ -99,6 +99,19 @@ export interface MonthlyTarget {
   items: MonthlyTargetItem[];
 }
 
+export interface Timeblock {
+  id: number;
+  user_id: number;
+  label: string;
+  color: string;
+  start_date: string; // YYYY-MM-DD
+  end_date: string; // YYYY-MM-DD
+  start_time?: string | null; // HH:MM (24h) or null for all-day
+  end_time?: string | null; // HH:MM (24h) or null for all-day
+  created_at?: string;
+  updated_at?: string;
+}
+
 export type TimerMode = 'pomodoro' | 'normal';
 export type PomodoroPreset = '25:5' | '50:10' | 'custom';
 export type PomodoroPhase = 'work' | 'break';
