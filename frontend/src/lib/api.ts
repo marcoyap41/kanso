@@ -1,5 +1,6 @@
 import type {
   FocusSession,
+  MonthlyTarget,
   Project,
   Subtask,
   Task,
@@ -400,6 +401,34 @@ export const api = {
 
   deleteFocusSession: (id: number) =>
     request<{ deleted: boolean; id: number }>(`/api/focus-sessions/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getMonthlyTargets: (month?: string) =>
+    request<{ targets: MonthlyTarget[] }>(
+      `/api/monthly-targets${month ? `?month=${encodeURIComponent(month)}` : ''}`
+    ),
+
+  upsertMonthlyTarget: (payload: {
+    month_key: string;
+    board_id: number;
+    title: string;
+    project_ids: number[];
+    task_ids: number[];
+  }) =>
+    request<MonthlyTarget>('/api/monthly-targets', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  updateMonthlyTarget: (id: number, payload: { completed: boolean }) =>
+    request<MonthlyTarget>(`/api/monthly-targets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMonthlyTarget: (id: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/monthly-targets/${id}`, {
       method: 'DELETE',
     }),
 };

@@ -24,3 +24,6 @@ dist/
 build/
 .DS_Store
 Thumbs.db
+
+# Personal files
+COPYWRITING_REFERENCE.md

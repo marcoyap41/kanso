@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { KansoDateInput, KansoTimeInput } from './KansoDateTimeInputs';
 import {
   formatLoggedDuration,
   formatShortDateLabel,
@@ -606,28 +607,27 @@ export function TaskManagementView({
         onSubmit={(e) => handleSaveSchedule(e, target)}
         className="mt-2.5 rounded-xl border border-white/15 bg-[#0A0A0C] p-3 flex flex-wrap items-end gap-2.5"
       >
-        <div className="flex-1 min-w-[130px]">
+        <div className="flex-1 min-w-[140px]">
           <label className="block text-[11px] font-medium text-zinc-400 mb-1">
-            Date
+            Date (DD/MM/YYYY)
           </label>
-          <input
-            type="date"
-            required
+          <KansoDateInput
             value={scheduleDateDraft}
-            onChange={(e) => setScheduleDateDraft(e.target.value)}
-            className="w-full rounded-lg border border-white/15 bg-white/[0.07] px-2.5 py-1.5 text-xs text-white focus:border-white/35 focus:outline-none [color-scheme:dark]"
+            onChange={setScheduleDateDraft}
+            required
+            compact
           />
         </div>
 
-        <div className="w-28">
+        <div className="w-32">
           <label className="block text-[11px] font-medium text-zinc-400 mb-1">
-            Time (opt)
+            Time (24h, opt)
           </label>
-          <input
-            type="time"
+          <KansoTimeInput
             value={scheduleTimeDraft}
-            onChange={(e) => setScheduleTimeDraft(e.target.value)}
-            className="w-full rounded-lg border border-white/15 bg-white/[0.07] px-2.5 py-1.5 text-xs text-white focus:border-white/35 focus:outline-none [color-scheme:dark]"
+            onChange={setScheduleTimeDraft}
+            allowEmpty
+            compact
           />
         </div>
 

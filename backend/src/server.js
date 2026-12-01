@@ -477,6 +477,9 @@ function parseId(raw) {
 const isValidDateKey = (val) =>
   typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val);
 
+const isValidMonthKey = (val) =>
+  typeof val === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(val);
+
 const isValidTimeStr = (val) =>
   typeof val === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(val);
 
@@ -1961,6 +1964,256 @@ app.delete('/api/focus-sessions/:id', authMiddleware, async (req, res) => {
   } catch (err) {
     console.error('Delete focus session error:', err);
     return res.status(500).json({ error: 'Failed to delete focus session' });
+  }
+});
+
+// ==================== MONTHLY TARGETS ====================
+
+app.get('/api/monthly-targets', authMiddleware, async (req, res) => {
+  const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+  if (month && !isValidMonthKey(month)) {
+    return res.status(400).json({ error: 'Invalid month (expected YYYY-MM)' });
+  }
+
+  try {
+    const params = [req.user.id];
+    const whereClause = month ? 'user_id = $1 AND month_key = $2' : 'user_id = $1';
+    if (month) params.push(month);
+
+    const targetsRes = await pool.query(
+      `SELECT id, user_id, board_id, month_key, title, completed, created_at, updated_at
+       FROM monthly_targets
+       WHERE ${whereClause}
+       ORDER BY month_key DESC, id ASC`,
+      params
+    );
+
+    const targets = targetsRes.rows;
+    if (targets.length === 0) {
+      return res.json({ targets: [] });
+    }
+
+    const targetIds = targets.map((t) => t.id);
+    const itemsRes = await pool.query(
+      `SELECT id, target_id, project_id, task_id, position
+       FROM monthly_target_items
+       WHERE user_id = $1 AND target_id = ANY($2::int[])
+       ORDER BY position ASC, id ASC`,
+      [req.user.id, targetIds]
+    );
+
+    const itemsByTarget = new Map();
+    for (const row of itemsRes.rows) {
+      if (!itemsByTarget.has(row.target_id)) {
+        itemsByTarget.set(row.target_id, []);
+      }
+      itemsByTarget.get(row.target_id).push({
+        id: row.id,
+        target_id: row.target_id,
+        kind: row.project_id ? 'project' : 'task',
+        project_id: row.project_id,
+        task_id: row.task_id,
+        position: row.position,
+      });
+    }
+
+    return res.json({
+      targets: targets.map((t) => ({
+        ...t,
+        items: itemsByTarget.get(t.id) || [],
+      })),
+    });
+  } catch (err) {
+    console.error('Fetch monthly targets error:', err);
+    return res.status(500).json({ error: 'Failed to load monthly targets' });
+  }
+});
+
+app.put('/api/monthly-targets', authMiddleware, async (req, res) => {
+  const monthKey =
+    typeof req.body?.month_key === 'string' ? req.body.month_key.trim() : '';
+  if (!isValidMonthKey(monthKey)) {
+    return res.status(400).json({ error: 'month_key must be YYYY-MM' });
+  }
+
+  const boardId = parseId(req.body?.board_id);
+  if (!boardId) {
+    return res.status(400).json({ error: 'Valid board_id is required' });
+  }
+
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+  if (!title || title.length > 200) {
+    return res.status(400).json({ error: 'title is required (max 200 characters)' });
+  }
+
+  const rawProjectIds = req.body?.project_ids ?? [];
+  const rawTaskIds = req.body?.task_ids ?? [];
+  if (!Array.isArray(rawProjectIds) || !Array.isArray(rawTaskIds)) {
+    return res.status(400).json({ error: 'project_ids and task_ids must be arrays' });
+  }
+
+  const projectIds = [];
+  const seenProjects = new Set();
+  for (const raw of rawProjectIds) {
+    const pid = parseId(raw);
+    if (!pid) return res.status(400).json({ error: 'Invalid project_id in project_ids' });
+    if (!seenProjects.has(pid)) {
+      seenProjects.add(pid);
+      projectIds.push(pid);
+    }
+  }
+
+  const taskIds = [];
+  const seenTasks = new Set();
+  for (const raw of rawTaskIds) {
+    const tid = parseId(raw);
+    if (!tid) return res.status(400).json({ error: 'Invalid task_id in task_ids' });
+    if (!seenTasks.has(tid)) {
+      seenTasks.add(tid);
+      taskIds.push(tid);
+    }
+  }
+
+  try {
+    const boardCheck = await pool.query(
+      'SELECT id FROM task_boards WHERE id = $1 AND user_id = $2',
+      [boardId, req.user.id]
+    );
+    if (boardCheck.rowCount === 0) {
+      return res.status(404).json({ error: 'Task board not found' });
+    }
+
+    if (projectIds.length > 0) {
+      const projRes = await pool.query(
+        'SELECT id FROM projects WHERE id = ANY($1::int[]) AND board_id = $2 AND user_id = $3',
+        [projectIds, boardId, req.user.id]
+      );
+      if (projRes.rowCount !== projectIds.length) {
+        return res.status(400).json({ error: 'One or more projects do not belong to this board' });
+      }
+    }
+
+    if (taskIds.length > 0) {
+      const taskRes = await pool.query(
+        `SELECT t.id
+         FROM tasks t
+         JOIN projects p ON p.id = t.project_id
+         WHERE t.id = ANY($1::int[]) AND p.board_id = $2 AND t.user_id = $3`,
+        [taskIds, boardId, req.user.id]
+      );
+      if (taskRes.rowCount !== taskIds.length) {
+        return res.status(400).json({ error: 'One or more tasks do not belong to this board' });
+      }
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const upsertRes = await client.query(
+        `INSERT INTO monthly_targets (user_id, board_id, month_key, title)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id, board_id, month_key)
+         DO UPDATE SET title = EXCLUDED.title, updated_at = NOW()
+         RETURNING id, user_id, board_id, month_key, title, completed, created_at, updated_at`,
+        [req.user.id, boardId, monthKey, title]
+      );
+      const targetRow = upsertRes.rows[0];
+
+      await client.query(
+        'DELETE FROM monthly_target_items WHERE target_id = $1 AND user_id = $2',
+        [targetRow.id, req.user.id]
+      );
+
+      const insertedItems = [];
+      let pos = 0;
+
+      for (const pid of projectIds) {
+        const itemRes = await client.query(
+          `INSERT INTO monthly_target_items (target_id, user_id, project_id, position)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id, target_id, project_id, task_id, position`,
+          [targetRow.id, req.user.id, pid, pos++]
+        );
+        const row = itemRes.rows[0];
+        insertedItems.push({
+          id: row.id,
+          target_id: row.target_id,
+          kind: 'project',
+          project_id: row.project_id,
+          task_id: null,
+          position: row.position,
+        });
+      }
+
+      for (const tid of taskIds) {
+        const itemRes = await client.query(
+          `INSERT INTO monthly_target_items (target_id, user_id, task_id, position)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id, target_id, project_id, task_id, position`,
+          [targetRow.id, req.user.id, tid, pos++]
+        );
+        const row = itemRes.rows[0];
+        insertedItems.push({
+          id: row.id,
+          target_id: row.target_id,
+          kind: 'task',
+          project_id: null,
+          task_id: row.task_id,
+          position: row.position,
+        });
+      }
+
+      await client.query('COMMIT');
+      return res.json({
+        ...targetRow,
+        items: insertedItems,
+      });
+    } catch (innerErr) {
+      await client.query('ROLLBACK');
+      throw innerErr;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.error('Upsert monthly target error:', err);
+    return res.status(500).json({ error: 'Failed to save monthly target' });
+  }
+});
+
+app.patch('/api/monthly-targets/:id', authMiddleware, async (req, res) => {
+  const targetId = parseId(req.params.id);
+  if (!targetId) {
+    return res.status(400).json({ error: 'Invalid ID' });
+  }
+  if (typeof req.body?.completed !== 'boolean') {
+    return res.status(400).json({ error: 'completed must be a boolean' });
+  }
+
+  try {
+    const result = await pool.query(
+      `UPDATE monthly_targets
+       SET completed = $1, updated_at = NOW()
+       WHERE id = $2 AND user_id = $3
+       RETURNING id, user_id, board_id, month_key, title, completed, created_at, updated_at`,
+      [req.body.completed, targetId, req.user.id]
+    );
+    if (result.rowCount === 0) {
+      return res.status(404).json({ error: 'Monthly target not found' });
+    }
+    return res.json(result.rows[0]);
+  } catch (err) {
+    console.error('Update monthly target error:', err);
+    return res.status(500).json({ error: 'Failed to update monthly target' });
+  }
+});
+
+app.delete('/api/monthly-targets/:id', authMiddleware, async (req, res) => {
+  try {
+    return await deleteOwnedItem('monthly_targets', req, res);
+  } catch (err) {
+    console.error('Delete monthly target error:', err);
+    return res.status(500).json({ error: 'Failed to delete monthly target' });
   }
 });
 

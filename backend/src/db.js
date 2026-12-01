@@ -135,6 +135,36 @@ async function initDb() {
       session_date VARCHAR(10) NOT NULL
     );
     CREATE INDEX IF NOT EXISTS focus_sessions_user_date_idx ON focus_sessions (user_id, session_date);
+
+    CREATE TABLE IF NOT EXISTS monthly_targets (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      board_id INTEGER NOT NULL REFERENCES task_boards(id) ON DELETE CASCADE,
+      month_key VARCHAR(7) NOT NULL,
+      title VARCHAR(200) NOT NULL,
+      completed BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE (user_id, board_id, month_key)
+    );
+    ALTER TABLE monthly_targets ADD COLUMN IF NOT EXISTS completed BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE INDEX IF NOT EXISTS monthly_targets_user_month_idx ON monthly_targets (user_id, month_key);
+
+    CREATE TABLE IF NOT EXISTS monthly_target_items (
+      id SERIAL PRIMARY KEY,
+      target_id INTEGER NOT NULL REFERENCES monthly_targets(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+      task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      CHECK ((project_id IS NOT NULL AND task_id IS NULL) OR (project_id IS NULL AND task_id IS NOT NULL))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS monthly_target_items_target_project_idx
+      ON monthly_target_items (target_id, project_id) WHERE project_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS monthly_target_items_target_task_idx
+      ON monthly_target_items (target_id, task_id) WHERE task_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS monthly_target_items_target_idx ON monthly_target_items (target_id);
   `);
 }
 

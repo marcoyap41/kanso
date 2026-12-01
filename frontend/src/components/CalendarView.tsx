@@ -1,13 +1,12 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, LayoutGroup, motion } from 'framer-motion';
 import {
   ArrowLeft,
   Calendar as CalendarIcon,
   CalendarPlus,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -17,6 +16,7 @@ import {
   Move,
   Play,
   Plus,
+  Target,
   Timer,
   Trash2,
   X,
@@ -28,9 +28,16 @@ import {
   parseLocalDateKey,
   toLocalDateKey,
 } from '@/lib/time';
+import {
+  MonthlyTargetsModal,
+  computeTargetProgress,
+} from './MonthlyTargetsModal';
+import { HierarchyPicker } from './HierarchyPicker';
+import { KansoDateInput, KansoTimeInput } from './KansoDateTimeInputs';
 import type {
   FocusSelection,
   FocusSession,
+  MonthlyTarget,
   Project,
   Subtask,
   Task,
@@ -379,8 +386,11 @@ export function CalendarView({
   const [viewMode, setViewMode] = useState<CalendarMode>('week');
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
   const [anchorDateKey, setAnchorDateKey] = useState<string>(todayKey);
-  const [showPlanned, setShowPlanned] = useState(true);
-  const [showSessions, setShowSessions] = useState(true);
+  const [monthlyTargets, setMonthlyTargets] = useState<MonthlyTarget[]>([]);
+  const [targetsModalOpen, setTargetsModalOpen] = useState(false);
+  const [targetsModalBoardId, setTargetsModalBoardId] = useState<number | null>(
+    null
+  );
   const [nowMinutes, setNowMinutes] = useState<number>(() => {
     const n = new Date();
     return n.getHours() * 60 + n.getMinutes();
@@ -606,13 +616,81 @@ export function CalendarView({
     return getMonthGridCells(anchorDateKey);
   }, [viewMode, anchorDateKey]);
 
+  const activeMonthKey = anchorDateKey.slice(0, 7);
+  const shortMonthLabel = useMemo(() => {
+    const d = parseLocalDateKey(anchorDateKey);
+    return d.toLocaleDateString('en-US', { month: 'short' });
+  }, [anchorDateKey]);
+
+  const loadMonthlyTargets = useCallback(async (monthKey: string) => {
+    try {
+      const data = await api.getMonthlyTargets(monthKey);
+      return data.targets;
+    } catch (err) {
+      console.error('Failed to load monthly targets:', err);
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadMonthlyTargets(activeMonthKey).then((targets) => {
+      if (!cancelled && targets !== null) {
+        setMonthlyTargets(targets);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMonthKey, loadMonthlyTargets]);
+
+  const refreshMonthlyTargets = useCallback(async () => {
+    const targets = await loadMonthlyTargets(activeMonthKey);
+    if (targets !== null) {
+      setMonthlyTargets(targets);
+    }
+  }, [activeMonthKey, loadMonthlyTargets]);
+
+  const boardById = useMemo(() => {
+    const map = new Map<number, TaskBoard>();
+    for (const board of boards) {
+      map.set(board.id, board);
+    }
+    return map;
+  }, [boards]);
+
+  const monthlyTargetSummaries = useMemo(() => {
+    let totalDone = 0;
+    let totalCount = 0;
+    let completedTargetsCount = 0;
+    const entries = monthlyTargets
+      .map((target) => {
+        const board = boardById.get(target.board_id);
+        if (!board) return null;
+        const progress = computeTargetProgress(target, board);
+        totalDone += progress.done;
+        totalCount += progress.total;
+        if (target.completed) completedTargetsCount += 1;
+        return { target, board, progress };
+      })
+      .filter(
+        (
+          entry
+        ): entry is {
+          target: MonthlyTarget;
+          board: TaskBoard;
+          progress: { done: number; total: number };
+        } => entry !== null
+      );
+
+    return { entries, totalDone, totalCount, completedTargetsCount };
+  }, [monthlyTargets, boardById]);
+
   // Period stats (visible window + today)
   const periodStats = useMemo(() => {
     const visibleSet = new Set(visibleDateKeys);
     let visibleFocusSeconds = 0;
     let todayFocusSeconds = 0;
-    let scheduledTotal = 0;
-    let scheduledCompleted = 0;
 
     for (const s of focusSessions) {
       if (visibleSet.has(s.session_date)) {
@@ -623,20 +701,11 @@ export function CalendarView({
       }
     }
 
-    for (const item of effectiveCalendarItems) {
-      if (item.scheduled_date && visibleSet.has(item.scheduled_date)) {
-        scheduledTotal += 1;
-        if (item.completed) scheduledCompleted += 1;
-      }
-    }
-
     return {
       visibleFocusSeconds,
       todayFocusSeconds,
-      scheduledTotal,
-      scheduledCompleted,
     };
-  }, [visibleDateKeys, focusSessions, effectiveCalendarItems, todayKey]);
+  }, [visibleDateKeys, focusSessions, todayKey]);
 
   // Selected Day Inspector data
   const selectedDayItems = useMemo(() => {
@@ -686,16 +755,6 @@ export function CalendarView({
     }
     return Array.from(map.values()).sort((a, b) => b.seconds - a.seconds);
   }, [selectedDaySessions]);
-
-  const selectedLogTaskObj = useMemo(
-    () => flatTasks.find((f) => String(f.task.id) === logTaskId) || null,
-    [flatTasks, logTaskId]
-  );
-
-  const selectedModalTaskObj = useMemo(
-    () => flatTasks.find((f) => String(f.task.id) === modalTaskId) || null,
-    [flatTasks, modalTaskId]
-  );
 
   const editingItemObj = useMemo<CalendarItem | null>(() => {
     if (scheduleMode !== 'existing' || !modalTaskId) return null;
@@ -1131,47 +1190,123 @@ export function CalendarView({
     <div className="relative z-10 w-full max-w-[1400px] mx-auto px-4 sm:px-8 pt-14 sm:pt-16 pb-28">
       {/* Top Header & Single-Line Navigation Bar */}
       <div className="mb-6 space-y-4">
-        <div>
-          <div className="flex items-center gap-2.5 mb-2">
-            <button
-              type="button"
-              onClick={onBackHome}
-              title="Back to Home"
-              className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.04] hover:border-white/35 hover:text-white px-2.5 py-1 text-[11px] font-medium text-zinc-400 transition"
-            >
-              <ArrowLeft className="w-3 h-3" />
-              <span>Home</span>
-            </button>
-            <span className="text-[10px] font-mono uppercase tracking-[0.22em] text-zinc-500">
-              TIMELINE // SCHEDULE &amp; FOCUS HISTORY
-            </span>
-          </div>
+        <div className="flex flex-col lg:flex-row lg:items-start gap-4 lg:gap-6">
+          <div className="shrink-0">
+            <div className="flex items-center gap-2.5 mb-2 min-h-[26px]">
+              <button
+                type="button"
+                onClick={onBackHome}
+                title="Back to Home"
+                className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.04] hover:border-white/35 hover:text-white px-2.5 py-1 text-[11px] font-medium text-zinc-400 transition"
+              >
+                <ArrowLeft className="w-3 h-3" />
+                <span>Home</span>
+              </button>
+              <span className="text-[10px] font-mono uppercase tracking-[0.22em] text-zinc-500">
+                TIMELINE // SCHEDULE &amp; FOCUS HISTORY
+              </span>
+            </div>
 
-          <h1 className="text-2xl sm:text-4xl font-bold tracking-[-0.03em] text-white inline-flex items-center gap-2">
-            <span>{formatPeriodHeading(viewMode, anchorDateKey)}</span>
-            <span
-              aria-hidden="true"
-              className="inline-block w-[3px] h-6 sm:h-8 bg-white rounded-[1px] shadow-[0_0_10px_rgba(255,255,255,0.9)] animate-kanso-caret"
-            />
-          </h1>
-
-          {/* Six subtle dots divider */}
-          <div
-            aria-hidden="true"
-            className="mt-2.5 flex items-center gap-1.5"
-          >
-            {Array.from({ length: 6 }).map((_, i) => (
+            <h1 className="text-2xl sm:text-4xl font-bold tracking-[-0.03em] text-white inline-flex items-center gap-2">
+              <span>{formatPeriodHeading(viewMode, anchorDateKey)}</span>
               <span
-                key={i}
-                className="h-1 w-1 rounded-full bg-zinc-500/80"
+                aria-hidden="true"
+                className="inline-block w-[3px] h-6 sm:h-8 bg-white rounded-[1px] shadow-[0_0_10px_rgba(255,255,255,0.9)] animate-kanso-caret"
               />
-            ))}
+            </h1>
+
+            {/* Six subtle dots divider */}
+            <div
+              aria-hidden="true"
+              className="mt-2.5 flex items-center gap-1.5"
+            >
+              {Array.from({ length: 6 }).map((_, i) => (
+                <span
+                  key={i}
+                  className="h-1 w-1 rounded-full bg-zinc-500/80"
+                />
+              ))}
+            </div>
           </div>
+
+          {/* Right of Period Heading: Structured Monthly Target Pills */}
+          {monthlyTargetSummaries.entries.length > 0 && (
+            <div className="min-w-0 flex-1 lg:border-l lg:border-white/10 lg:pl-6">
+              <div className="flex items-center gap-2 mb-2 min-h-[26px]">
+                <span className="text-[10px] font-mono uppercase tracking-[0.22em] text-zinc-500">
+                  {shortMonthLabel.toUpperCase()}_TARGETS //{' '}
+                  {monthlyTargetSummaries.totalCount > 0
+                    ? `${monthlyTargetSummaries.totalDone}/${monthlyTargetSummaries.totalCount} MILESTONES`
+                    : `${monthlyTargetSummaries.completedTargetsCount}/${monthlyTargetSummaries.entries.length} DONE`}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {monthlyTargetSummaries.entries.map(
+                  ({ target, board, progress }) => {
+                    const isComplete =
+                      target.completed ||
+                      (progress.total > 0 && progress.done === progress.total);
+                    return (
+                      <button
+                        key={target.id}
+                        type="button"
+                        onClick={() => {
+                          setTargetsModalBoardId(board.id);
+                          setTargetsModalOpen(true);
+                        }}
+                        title={`${board.name}: ${target.title}`}
+                        style={{ borderColor: `${board.color}38` }}
+                        className="inline-flex items-center gap-2 rounded-xl border bg-[#121216]/85 hover:bg-white/[0.08] px-3 py-1.5 text-left transition"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: board.color,
+                            boxShadow: `0 0 6px ${board.color}70`,
+                          }}
+                        />
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 shrink-0">
+                          {board.name}
+                        </span>
+                        <span className="text-zinc-600 text-xs">/</span>
+                        <span
+                          className={`text-xs font-medium max-w-[180px] truncate ${
+                            target.completed
+                              ? 'line-through text-zinc-400'
+                              : 'text-zinc-100'
+                          }`}
+                        >
+                          {target.title}
+                        </span>
+                        {progress.total > 0 ? (
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-mono shrink-0 ${
+                              isComplete
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-white/[0.06] text-zinc-300'
+                            }`}
+                          >
+                            {progress.done}/{progress.total}
+                          </span>
+                        ) : target.completed ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300 shrink-0">
+                            <Check className="w-2.5 h-2.5 stroke-[2.5]" />
+                            <span>Done</span>
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Single-Line Summary Pills + Toolbar Controls */}
         <div className="flex items-center justify-between gap-2.5 flex-nowrap whitespace-nowrap overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-          {/* Left: Live Summary Pills + Layer Toggles */}
+          {/* Left: Live Summary Pills + Monthly Target Trigger */}
           <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-2.5 py-1 text-xs font-mono text-zinc-300 shrink-0">
               <Clock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -1192,38 +1327,29 @@ export function CalendarView({
               </span>
             </span>
 
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-2.5 py-1 text-xs font-mono text-zinc-300 shrink-0">
-              <CheckCircle2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span>
-                {periodStats.scheduledCompleted}/{periodStats.scheduledTotal}{' '}
-                scheduled
-              </span>
-            </span>
-
             <button
               type="button"
-              onClick={() => setShowPlanned((p) => !p)}
+              onClick={() => {
+                setTargetsModalBoardId(null);
+                setTargetsModalOpen(true);
+              }}
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition shrink-0 ${
-                showPlanned
-                  ? 'border-white/30 bg-white/10 text-white'
-                  : 'border-white/10 bg-white/[0.02] text-zinc-500'
+                monthlyTargetSummaries.entries.length === 0
+                  ? 'border-dashed border-white/20 bg-white/[0.02] text-zinc-300 hover:border-white/40 hover:text-white'
+                  : 'border-white/20 bg-white/[0.06] text-white hover:border-white/40'
               }`}
             >
-              <span className="h-2 w-2 rounded-full border border-current shrink-0" />
-              <span>Planned</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowSessions((s) => !s)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition shrink-0 ${
-                showSessions
-                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-                  : 'border-white/10 bg-white/[0.02] text-zinc-500'
-              }`}
-            >
-              <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
-              <span>Focus Logs</span>
+              <Target className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+              {monthlyTargetSummaries.entries.length === 0 ? (
+                <span>+ {shortMonthLabel} Targets</span>
+              ) : (
+                <span className="font-mono">
+                  {shortMonthLabel} Targets ·{' '}
+                  {monthlyTargetSummaries.totalCount > 0
+                    ? `${monthlyTargetSummaries.totalDone}/${monthlyTargetSummaries.totalCount}`
+                    : `${monthlyTargetSummaries.entries.length} set`}
+                </span>
+              )}
             </button>
           </div>
 
@@ -1359,12 +1485,8 @@ export function CalendarView({
                   const d = parseLocalDateKey(dateKey);
                   const isToday = dateKey === todayKey;
                   const isSelected = dateKey === selectedDateKey;
-                  const dayItems = showPlanned
-                    ? scheduledItemsByDate.get(dateKey) || []
-                    : [];
-                  const daySessions = showSessions
-                    ? sessionsByDate.get(dateKey) || []
-                    : [];
+                  const dayItems = scheduledItemsByDate.get(dateKey) || [];
+                  const daySessions = sessionsByDate.get(dateKey) || [];
                   const dayFocusSecs = daySessions.reduce(
                     (sum, s) => sum + (s.duration_seconds || 0),
                     0
@@ -1603,9 +1725,9 @@ export function CalendarView({
                       const isToday = dayKey === todayKey;
                       const isSelected = dayKey === selectedDateKey;
                       const dayItems = scheduledItemsByDate.get(dayKey) || [];
-                      const allDayItems = showPlanned
-                        ? dayItems.filter((item) => !item.scheduled_time)
-                        : [];
+                      const allDayItems = dayItems.filter(
+                        (item) => !item.scheduled_time
+                      );
                       const dayFocusSecs = (
                         sessionsByDate.get(dayKey) || []
                       ).reduce((s, x) => s + (x.duration_seconds || 0), 0);
@@ -1868,14 +1990,10 @@ export function CalendarView({
                       {timelineDays.map((dayKey) => {
                         const isToday = dayKey === todayKey;
                         const isSelected = dayKey === selectedDateKey;
-                        const slottedItems = showPlanned
-                          ? (scheduledItemsByDate.get(dayKey) || []).filter(
-                              (item) => Boolean(item.scheduled_time)
-                            )
-                          : [];
-                        const daySessions = showSessions
-                          ? sessionsByDate.get(dayKey) || []
-                          : [];
+                        const slottedItems = (
+                          scheduledItemsByDate.get(dayKey) || []
+                        ).filter((item) => Boolean(item.scheduled_time));
+                        const daySessions = sessionsByDate.get(dayKey) || [];
                         const baselinePositioned =
                           draggedItem &&
                           dragPreview &&
@@ -2846,9 +2964,9 @@ export function CalendarView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl border border-white/15 bg-[#121216] p-6 shadow-[0_24px_90px_rgba(0,0,0,0.9)]"
+            className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-3xl border border-white/15 bg-[#121216] shadow-[0_24px_90px_rgba(0,0,0,0.9)] overflow-hidden"
           >
-            <div className="flex items-start justify-between mb-4">
+            <div className="px-6 pt-6 pb-4 flex items-start justify-between shrink-0">
               <div>
                 <div className="flex items-center gap-2">
                   <CalendarIcon className="w-4 h-4 text-zinc-300" />
@@ -2878,27 +2996,32 @@ export function CalendarView({
             </div>
 
             {allProjects.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/15 p-6 text-center">
-                <p className="text-sm text-zinc-300 mb-2">
-                  No projects available yet
-                </p>
-                <p className="text-xs text-zinc-500 mb-4">
-                  Create a Task Board and a Project first so your scheduled
-                  tasks stay organized.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScheduleModalOpen(false);
-                    onGoToTaskManagement();
-                  }}
-                  className="rounded-full bg-white text-[#0A0A0C] px-5 py-2 text-xs font-semibold hover:bg-zinc-200 transition"
-                >
-                  Go to Task Management
-                </button>
+              <div className="px-6 pb-6">
+                <div className="rounded-2xl border border-dashed border-white/15 p-6 text-center">
+                  <p className="text-sm text-zinc-300 mb-2">
+                    No projects available yet
+                  </p>
+                  <p className="text-xs text-zinc-500 mb-4">
+                    Create a Task Board and a Project first so your scheduled
+                    tasks stay organized.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScheduleModalOpen(false);
+                      onGoToTaskManagement();
+                    }}
+                    className="rounded-full bg-white text-[#0A0A0C] px-5 py-2 text-xs font-semibold hover:bg-zinc-200 transition"
+                  >
+                    Go to Task Management
+                  </button>
+                </div>
               </div>
             ) : (
-              <form onSubmit={handleSaveScheduleModal} className="space-y-4">
+              <form
+                onSubmit={handleSaveScheduleModal}
+                className="px-6 pb-6 overflow-y-auto space-y-4"
+              >
                 {/* Mode Toggle: Existing vs + Task vs + Subtask */}
                 <div className="grid grid-cols-3 gap-1 rounded-full border border-white/15 bg-[#0A0A0C] p-1">
                   <button
@@ -2950,113 +3073,49 @@ export function CalendarView({
                 </div>
 
                 {scheduleMode === 'existing' ? (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                        Task
-                      </label>
-                      <select
-                        required
-                        value={modalTaskId}
-                        onChange={(e) => {
-                          const nextTid = e.target.value;
-                          setModalTaskId(nextTid);
-                          setModalSubtaskId('');
-                          const match = flatTasks.find(
-                            (f) => String(f.task.id) === nextTid
-                          );
-                          setModalDuration(
-                            match?.task.scheduled_duration_minutes ?? null
-                          );
-                        }}
-                        className="w-full rounded-xl border border-white/15 bg-[#0A0A0C] px-3 py-2.5 text-sm text-white focus:border-white/40 focus:outline-none"
-                      >
-                        <option value="">Select a task...</option>
-                        {boards.map((board) =>
-                          board.projects.map((proj) =>
-                            proj.tasks.length > 0 ? (
-                              <optgroup
-                                key={proj.id}
-                                label={`${board.name} / ${proj.name}`}
-                              >
-                                {proj.tasks.map((t) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.completed ? '[Done] ' : ''}
-                                    {t.title}
-                                    {t.scheduled_date
-                                      ? ` (${t.scheduled_date})`
-                                      : ''}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            ) : null
-                          )
-                        )}
-                      </select>
-                    </div>
-
-                    {selectedModalTaskObj &&
-                      selectedModalTaskObj.task.subtasks.length > 0 && (
-                        <div>
-                          <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                            Subtask (optional)
-                          </label>
-                          <select
-                            value={modalSubtaskId}
-                            onChange={(e) => {
-                              const nextSubId = e.target.value;
-                              setModalSubtaskId(nextSubId);
-                              if (nextSubId) {
-                                const sub =
-                                  selectedModalTaskObj.task.subtasks.find(
-                                    (s) => String(s.id) === nextSubId
-                                  );
-                                setModalDuration(
-                                  sub?.scheduled_duration_minutes ?? null
-                                );
-                              } else {
-                                setModalDuration(
-                                  selectedModalTaskObj.task
-                                    .scheduled_duration_minutes ?? null
-                                );
-                              }
-                            }}
-                            className="w-full rounded-xl border border-white/15 bg-[#0A0A0C] px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none"
-                          >
-                            <option value="">
-                              None (schedule task directly)
-                            </option>
-                            {selectedModalTaskObj.task.subtasks.map((sub) => (
-                              <option key={sub.id} value={sub.id}>
-                                {sub.completed ? '[Done] ' : ''}
-                                {sub.title}
-                                {sub.scheduled_date
-                                  ? ` (${sub.scheduled_date})`
-                                  : ''}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 mb-2">
+                      Select Task or Subtask
+                    </label>
+                    <HierarchyPicker
+                      boards={boards}
+                      mode="task-or-subtask"
+                      selectedTaskId={modalTaskId ? Number(modalTaskId) : null}
+                      selectedSubtaskId={
+                        modalSubtaskId ? Number(modalSubtaskId) : null
+                      }
+                      onSelectTask={(task) => {
+                        setModalTaskId(String(task.id));
+                        setModalSubtaskId('');
+                        setModalDuration(
+                          task.scheduled_duration_minutes ?? null
+                        );
+                      }}
+                      onSelectSubtask={(subtask, task) => {
+                        setModalTaskId(String(task.id));
+                        setModalSubtaskId(String(subtask.id));
+                        setModalDuration(
+                          subtask.scheduled_duration_minutes ?? null
+                        );
+                      }}
+                    />
                   </div>
                 ) : scheduleMode === 'new-task' ? (
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                        Project
+                      <label className="block text-xs font-medium text-zinc-400 mb-2">
+                        Select Project
                       </label>
-                      <select
-                        required
-                        value={modalProjectId}
-                        onChange={(e) => setModalProjectId(e.target.value)}
-                        className="w-full rounded-xl border border-white/15 bg-[#0A0A0C] px-3 py-2.5 text-sm text-white focus:border-white/40 focus:outline-none"
-                      >
-                        {allProjects.map(({ project, board }) => (
-                          <option key={project.id} value={project.id}>
-                            {board.name} / {project.name}
-                          </option>
-                        ))}
-                      </select>
+                      <HierarchyPicker
+                        boards={boards}
+                        mode="project"
+                        selectedProjectId={
+                          modalProjectId ? Number(modalProjectId) : null
+                        }
+                        onSelectProject={(projectId) =>
+                          setModalProjectId(String(projectId))
+                        }
+                      />
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-zinc-400 mb-1.5">
@@ -3075,34 +3134,18 @@ export function CalendarView({
                 ) : (
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                        Parent Task
+                      <label className="block text-xs font-medium text-zinc-400 mb-2">
+                        Select Parent Task
                       </label>
-                      <select
-                        required
-                        value={modalTaskId}
-                        onChange={(e) => setModalTaskId(e.target.value)}
-                        className="w-full rounded-xl border border-white/15 bg-[#0A0A0C] px-3 py-2.5 text-sm text-white focus:border-white/40 focus:outline-none"
-                      >
-                        <option value="">Select a parent task...</option>
-                        {boards.map((board) =>
-                          board.projects.map((proj) =>
-                            proj.tasks.length > 0 ? (
-                              <optgroup
-                                key={proj.id}
-                                label={`${board.name} / ${proj.name}`}
-                              >
-                                {proj.tasks.map((t) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.completed ? '[Done] ' : ''}
-                                    {t.title}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            ) : null
-                          )
-                        )}
-                      </select>
+                      <HierarchyPicker
+                        boards={boards}
+                        mode="task"
+                        selectedTaskId={modalTaskId ? Number(modalTaskId) : null}
+                        onSelectTask={(task) => {
+                          setModalTaskId(String(task.id));
+                          setModalSubtaskId('');
+                        }}
+                      />
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-zinc-400 mb-1.5">
@@ -3125,21 +3168,19 @@ export function CalendarView({
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                      Date
+                      Date (DD/MM/YYYY)
                     </label>
-                    <input
-                      type="date"
-                      required
+                    <KansoDateInput
                       value={modalDate}
-                      onChange={(e) => setModalDate(e.target.value)}
-                      className="w-full rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none [color-scheme:dark]"
+                      onChange={setModalDate}
+                      required
                     />
                   </div>
 
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <label className="text-xs font-medium text-zinc-400">
-                        Start Time
+                        Start Time (24h)
                       </label>
                       {modalTime && (
                         <button
@@ -3151,11 +3192,10 @@ export function CalendarView({
                         </button>
                       )}
                     </div>
-                    <input
-                      type="time"
+                    <KansoTimeInput
                       value={modalTime}
-                      onChange={(e) => setModalTime(e.target.value)}
-                      className="w-full rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none [color-scheme:dark]"
+                      onChange={setModalTime}
+                      allowEmpty
                     />
                   </div>
                 </div>
@@ -3262,9 +3302,9 @@ export function CalendarView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl border border-white/15 bg-[#121216] p-6 shadow-[0_24px_90px_rgba(0,0,0,0.9)]"
+            className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-3xl border border-white/15 bg-[#121216] shadow-[0_24px_90px_rgba(0,0,0,0.9)] overflow-hidden"
           >
-            <div className="flex items-start justify-between mb-4">
+            <div className="px-6 pt-6 pb-4 flex items-start justify-between shrink-0">
               <div>
                 <div className="flex items-center gap-2">
                   <Timer className="w-4 h-4 text-emerald-400" />
@@ -3293,84 +3333,49 @@ export function CalendarView({
               </button>
             </div>
 
-            <form onSubmit={handleSaveLogSession} className="space-y-4">
+            <form
+              onSubmit={handleSaveLogSession}
+              className="px-6 pb-6 overflow-y-auto space-y-4"
+            >
               <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                  Task
+                <label className="block text-xs font-medium text-zinc-400 mb-2">
+                  Select Task or Subtask
                 </label>
-                <select
-                  required
-                  value={logTaskId}
-                  onChange={(e) => {
-                    setLogTaskId(e.target.value);
+                <HierarchyPicker
+                  boards={boards}
+                  mode="task-or-subtask"
+                  selectedTaskId={logTaskId ? Number(logTaskId) : null}
+                  selectedSubtaskId={logSubtaskId ? Number(logSubtaskId) : null}
+                  onSelectTask={(task) => {
+                    setLogTaskId(String(task.id));
                     setLogSubtaskId('');
                   }}
-                  className="w-full rounded-xl border border-white/15 bg-[#0A0A0C] px-3 py-2.5 text-sm text-white focus:border-white/40 focus:outline-none"
-                >
-                  <option value="">Select a task...</option>
-                  {boards.map((board) =>
-                    board.projects.map((proj) =>
-                      proj.tasks.length > 0 ? (
-                        <optgroup
-                          key={proj.id}
-                          label={`${board.name} / ${proj.name}`}
-                        >
-                          {proj.tasks.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.title}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ) : null
-                    )
-                  )}
-                </select>
+                  onSelectSubtask={(subtask, task) => {
+                    setLogTaskId(String(task.id));
+                    setLogSubtaskId(String(subtask.id));
+                  }}
+                />
               </div>
-
-              {selectedLogTaskObj &&
-                selectedLogTaskObj.task.subtasks.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                      Subtask (optional)
-                    </label>
-                    <select
-                      value={logSubtaskId}
-                      onChange={(e) => setLogSubtaskId(e.target.value)}
-                      className="w-full rounded-xl border border-white/15 bg-[#0A0A0C] px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none"
-                    >
-                      <option value="">None (log directly to task)</option>
-                      {selectedLogTaskObj.task.subtasks.map((sub) => (
-                        <option key={sub.id} value={sub.id}>
-                          {sub.title}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    Date
+                    Date (DD/MM/YYYY)
                   </label>
-                  <input
-                    type="date"
-                    required
+                  <KansoDateInput
                     value={logDate}
-                    onChange={(e) => setLogDate(e.target.value)}
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none [color-scheme:dark]"
+                    onChange={setLogDate}
+                    required
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    Start Time
+                    Start Time (24h)
                   </label>
-                  <input
-                    type="time"
+                  <KansoTimeInput
                     value={logStartTime}
-                    onChange={(e) => setLogStartTime(e.target.value)}
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none [color-scheme:dark]"
+                    onChange={setLogStartTime}
                   />
                 </div>
               </div>
@@ -3606,6 +3611,24 @@ export function CalendarView({
             </div>
           );
         })()}
+
+      <MonthlyTargetsModal
+        open={targetsModalOpen}
+        monthKey={activeMonthKey}
+        boards={boards}
+        targets={monthlyTargets}
+        initialFocusBoardId={targetsModalBoardId}
+        onClose={() => setTargetsModalOpen(false)}
+        onChangeMonth={(nextMonthKey) => {
+          const nextDate = `${nextMonthKey}-01`;
+          setAnchorDateKey(nextDate);
+          setSelectedDateKey(nextDate);
+        }}
+        onTargetsChanged={refreshMonthlyTargets}
+        onRefreshHierarchy={onRefresh}
+        onStartWork={onStartWork}
+        onGoToTaskManagement={onGoToTaskManagement}
+      />
     </div>
   );
 }

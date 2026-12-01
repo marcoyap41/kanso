@@ -78,6 +78,27 @@ export interface FocusSelection {
   subtaskId: number | null;
 }
 
+export interface MonthlyTargetItem {
+  id: number;
+  target_id: number;
+  kind: 'project' | 'task';
+  project_id: number | null;
+  task_id: number | null;
+  position: number;
+}
+
+export interface MonthlyTarget {
+  id: number;
+  user_id: number;
+  board_id: number;
+  month_key: string; // YYYY-MM
+  title: string;
+  completed: boolean;
+  created_at?: string;
+  updated_at?: string;
+  items: MonthlyTargetItem[];
+}
+
 export type TimerMode = 'pomodoro' | 'normal';
 export type PomodoroPreset = '25:5' | '50:10' | 'custom';
 export type PomodoroPhase = 'work' | 'break';
