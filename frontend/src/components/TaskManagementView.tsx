@@ -28,12 +28,18 @@ import {
   BOARD_COLOR_PALETTE,
   MAX_TASK_BOARDS,
   type FocusSelection,
+  type Project,
   type Subtask,
   type Task,
   type TaskBoard,
 } from '@/types/kanso';
 
 type ScheduleTarget =
+  | { kind: 'task'; id: number }
+  | { kind: 'subtask'; id: number };
+
+type EditingItemTarget =
+  | { kind: 'project'; id: number }
   | { kind: 'task'; id: number }
   | { kind: 'subtask'; id: number };
 
@@ -185,6 +191,13 @@ export function TaskManagementView({
   const [subtaskDrafts, setSubtaskDrafts] = useState<Record<number, string>>(
     {}
   );
+
+  // Inline editing state for projects, tasks, and subtasks
+  const [editingItem, setEditingItem] = useState<EditingItemTarget | null>(
+    null
+  );
+  const [editItemValue, setEditItemValue] = useState('');
+  const [editProjectDesc, setEditProjectDesc] = useState('');
 
   // Task / subtask inline schedule editor state
   const [schedulingTarget, setSchedulingTarget] =
@@ -543,6 +556,47 @@ export function TaskManagementView({
   async function handleDeleteSubtask(subtaskId: number) {
     await runAction(async () => {
       await api.deleteSubtask(subtaskId);
+    });
+  }
+
+  function startEditingProject(project: Project) {
+    setEditingItem({ kind: 'project', id: project.id });
+    setEditItemValue(project.name);
+    setEditProjectDesc(project.description || '');
+  }
+
+  function startEditingTask(task: Task) {
+    setEditingItem({ kind: 'task', id: task.id });
+    setEditItemValue(task.title);
+  }
+
+  function startEditingSubtask(subtask: Subtask) {
+    setEditingItem({ kind: 'subtask', id: subtask.id });
+    setEditItemValue(subtask.title);
+  }
+
+  function cancelEditingItem() {
+    setEditingItem(null);
+  }
+
+  async function handleSaveItemEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingItem) return;
+    const trimmed = editItemValue.trim();
+    if (!trimmed) return;
+
+    await runAction(async () => {
+      if (editingItem.kind === 'project') {
+        await api.updateProject(editingItem.id, {
+          name: trimmed,
+          description: editProjectDesc.trim(),
+        });
+      } else if (editingItem.kind === 'task') {
+        await api.updateTask(editingItem.id, { title: trimmed });
+      } else {
+        await api.updateSubtask(editingItem.id, { title: trimmed });
+      }
+      setEditingItem(null);
     });
   }
 
@@ -1160,6 +1214,9 @@ export function TaskManagementView({
                       : 'x';
                   const isDraggingProject =
                     dragItem?.kind === 'project' && dragItem.id === project.id;
+                  const isEditingProject =
+                    editingItem?.kind === 'project' &&
+                    editingItem.id === project.id;
                   const taskIds = project.tasks.map((t) => t.id);
 
                   return (
@@ -1203,7 +1260,11 @@ export function TaskManagementView({
                         >
                           {/* Project Header */}
                           <div
-                            draggable={!busy && activeBoard.projects.length > 1}
+                            draggable={
+                              !busy &&
+                              !isEditingProject &&
+                              activeBoard.projects.length > 1
+                            }
                             onDragStart={(e) =>
                               startDrag(
                                 e,
@@ -1219,53 +1280,123 @@ export function TaskManagementView({
                             onDragEnd={endDrag}
                             className="flex items-start justify-between gap-3 mb-4"
                           >
-                            <div>
-                              <div className="flex items-center gap-2">
-                                {activeBoard.projects.length > 1 && (
+                            {isEditingProject ? (
+                              <form
+                                onSubmit={handleSaveItemEdit}
+                                className="flex-1 space-y-2"
+                              >
+                                <input
+                                  type="text"
+                                  required
+                                  autoFocus
+                                  maxLength={160}
+                                  value={editItemValue}
+                                  onChange={(e) =>
+                                    setEditItemValue(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                      cancelEditingItem();
+                                    }
+                                  }}
+                                  placeholder="Project name"
+                                  className="w-full rounded-xl border border-white/25 bg-white/[0.08] px-3 py-1.5 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-white/50 focus:outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  value={editProjectDesc}
+                                  onChange={(e) =>
+                                    setEditProjectDesc(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                      cancelEditingItem();
+                                    }
+                                  }}
+                                  placeholder="Short note (optional)"
+                                  className="w-full rounded-xl border border-white/15 bg-white/[0.05] px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-white/35 focus:outline-none"
+                                />
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="submit"
+                                    disabled={busy || !editItemValue.trim()}
+                                    className="rounded-full bg-white text-[#0A0A0C] hover:bg-zinc-200 disabled:opacity-40 px-3.5 py-1 text-xs font-semibold transition"
+                                  >
+                                    Save
+                                  </button>
                                   <button
                                     type="button"
-                                    onKeyDown={(e) =>
-                                      handleHandleKeyDown(
-                                        e,
-                                        'project',
-                                        project.id,
-                                        activeBoard.id,
-                                        projectIds,
-                                        projectAxis
-                                      )
-                                    }
-                                    title="Drag to reorder project (or press arrow keys)"
-                                    aria-label={`Reorder project ${project.name}`}
-                                    className="rounded-md p-0.5 text-zinc-500 hover:bg-white/10 hover:text-zinc-200 cursor-grab active:cursor-grabbing transition shrink-0"
+                                    onClick={cancelEditingItem}
+                                    className="rounded-full border border-white/15 px-3 py-1 text-xs text-zinc-400 hover:text-white transition"
                                   >
-                                    <GripVertical className="w-3.5 h-3.5" />
+                                    Cancel
                                   </button>
-                                )}
-                                <span
-                                  className="h-2.5 w-2.5 rounded-full shrink-0"
-                                  style={{
-                                    backgroundColor: activeBoard.color,
-                                    boxShadow: `0 0 6px ${activeBoard.color}60`,
-                                  }}
-                                />
-                                <h3 className="text-base font-bold text-white">
-                                  {project.name}
-                                </h3>
-                              </div>
-                              {project.description && (
-                                <p className="text-xs text-zinc-500 mt-1">
-                                  {project.description}
-                                </p>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteProject(project.id)}
-                              title="Delete Project"
-                              className="rounded-lg p-1.5 text-zinc-600 hover:bg-rose-500/15 hover:text-rose-300 transition"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                                </div>
+                              </form>
+                            ) : (
+                              <>
+                                <div>
+                                  <div className="flex items-center gap-2">
+                                    {activeBoard.projects.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onKeyDown={(e) =>
+                                          handleHandleKeyDown(
+                                            e,
+                                            'project',
+                                            project.id,
+                                            activeBoard.id,
+                                            projectIds,
+                                            projectAxis
+                                          )
+                                        }
+                                        title="Drag to reorder project (or press arrow keys)"
+                                        aria-label={`Reorder project ${project.name}`}
+                                        className="rounded-md p-0.5 text-zinc-500 hover:bg-white/10 hover:text-zinc-200 cursor-grab active:cursor-grabbing transition shrink-0"
+                                      >
+                                        <GripVertical className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <span
+                                      className="h-2.5 w-2.5 rounded-full shrink-0"
+                                      style={{
+                                        backgroundColor: activeBoard.color,
+                                        boxShadow: `0 0 6px ${activeBoard.color}60`,
+                                      }}
+                                    />
+                                    <h3 className="text-base font-bold text-white">
+                                      {project.name}
+                                    </h3>
+                                  </div>
+                                  {project.description && (
+                                    <p className="text-xs text-zinc-500 mt-1">
+                                      {project.description}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditingProject(project)}
+                                    title="Rename project"
+                                    aria-label={`Rename project ${project.name}`}
+                                    className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/10 hover:text-white transition"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDeleteProject(project.id)
+                                    }
+                                    title="Delete Project"
+                                    className="rounded-lg p-1.5 text-zinc-600 hover:bg-rose-500/15 hover:text-rose-300 transition"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </>
+                            )}
                           </div>
 
                           {/* Tasks List */}
@@ -1289,6 +1420,9 @@ export function TaskManagementView({
                                 const isDraggingTask =
                                   dragItem?.kind === 'task' &&
                                   dragItem.id === task.id;
+                                const isEditingTask =
+                                  editingItem?.kind === 'task' &&
+                                  editingItem.id === task.id;
                                 const subtaskIds = task.subtasks.map(
                                   (s) => s.id
                                 );
@@ -1332,7 +1466,9 @@ export function TaskManagementView({
                                       >
                                         <div
                                           draggable={
-                                            !busy && project.tasks.length > 1
+                                            !busy &&
+                                            !isEditingTask &&
+                                            project.tasks.length > 1
                                           }
                                           onDragStart={(e) =>
                                             startDrag(
@@ -1349,7 +1485,7 @@ export function TaskManagementView({
                                           onDragEnd={endDrag}
                                           className="flex items-center justify-between gap-2"
                                         >
-                                          <div className="flex items-center gap-2.5 min-w-0">
+                                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                             {project.tasks.length > 1 && (
                                               <button
                                                 type="button"
@@ -1396,61 +1532,112 @@ export function TaskManagementView({
                                               )}
                                             </button>
 
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                setExpandedTasks((prev) => ({
-                                                  ...prev,
-                                                  [task.id]: !isExpanded,
-                                                }))
-                                              }
-                                              className="flex items-center gap-1.5 text-left min-w-0"
-                                            >
-                                              {isExpanded ? (
-                                                <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                                              ) : (
-                                                <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                                              )}
-                                              <span
-                                                className={`text-sm font-semibold truncate ${
-                                                  task.completed
-                                                    ? 'line-through text-zinc-500'
-                                                    : 'text-zinc-100'
-                                                }`}
+                                            {isEditingTask ? (
+                                              <form
+                                                onSubmit={handleSaveItemEdit}
+                                                className="flex items-center gap-1.5 flex-1 min-w-0"
                                               >
-                                                {task.title}
-                                              </span>
-                                            </button>
-
-                                            {task.subtasks.length > 0 && (
-                                              <span className="text-[11px] font-mono text-zinc-500 shrink-0">
-                                                {completedSubs}/
-                                                {task.subtasks.length}
-                                              </span>
-                                            )}
-
-                                            {task.scheduled_date && (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  openScheduleEditor(
-                                                    'task',
-                                                    task
-                                                  )
-                                                }
-                                                title="Edit task schedule"
-                                                className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.05] hover:border-white/35 px-2.5 py-0.5 text-[10px] font-mono text-zinc-300 shrink-0 transition"
-                                              >
-                                                <Calendar className="w-2.5 h-2.5 text-zinc-400" />
-                                                <span>
-                                                  {formatShortDateLabel(
-                                                    task.scheduled_date
+                                                <input
+                                                  type="text"
+                                                  required
+                                                  autoFocus
+                                                  maxLength={200}
+                                                  value={editItemValue}
+                                                  onChange={(e) =>
+                                                    setEditItemValue(
+                                                      e.target.value
+                                                    )
+                                                  }
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Escape') {
+                                                      cancelEditingItem();
+                                                    }
+                                                  }}
+                                                  className="flex-1 min-w-0 rounded-lg border border-white/25 bg-white/[0.08] px-2.5 py-1 text-sm font-semibold text-white focus:border-white/50 focus:outline-none"
+                                                />
+                                                <button
+                                                  type="submit"
+                                                  disabled={
+                                                    busy ||
+                                                    !editItemValue.trim()
+                                                  }
+                                                  title="Save task title"
+                                                  aria-label="Save task title"
+                                                  className="rounded-lg bg-white text-[#0A0A0C] hover:bg-zinc-200 disabled:opacity-40 p-1 transition shrink-0"
+                                                >
+                                                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={cancelEditingItem}
+                                                  title="Cancel edit"
+                                                  aria-label="Cancel task edit"
+                                                  className="rounded-lg border border-white/15 p-1 text-zinc-400 hover:text-white transition shrink-0"
+                                                >
+                                                  <X className="w-3.5 h-3.5" />
+                                                </button>
+                                              </form>
+                                            ) : (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setExpandedTasks(
+                                                      (prev) => ({
+                                                        ...prev,
+                                                        [task.id]: !isExpanded,
+                                                      })
+                                                    )
+                                                  }
+                                                  className="flex items-center gap-1.5 text-left min-w-0"
+                                                >
+                                                  {isExpanded ? (
+                                                    <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                                                  ) : (
+                                                    <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                                                   )}
-                                                  {task.scheduled_time
-                                                    ? ` · ${task.scheduled_time}`
-                                                    : ''}
-                                                </span>
-                                              </button>
+                                                  <span
+                                                    className={`text-sm font-semibold truncate ${
+                                                      task.completed
+                                                        ? 'line-through text-zinc-500'
+                                                        : 'text-zinc-100'
+                                                    }`}
+                                                  >
+                                                    {task.title}
+                                                  </span>
+                                                </button>
+
+                                                {task.subtasks.length > 0 && (
+                                                  <span className="text-[11px] font-mono text-zinc-500 shrink-0">
+                                                    {completedSubs}/
+                                                    {task.subtasks.length}
+                                                  </span>
+                                                )}
+
+                                                {task.scheduled_date && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      openScheduleEditor(
+                                                        'task',
+                                                        task
+                                                      )
+                                                    }
+                                                    title="Edit task schedule"
+                                                    className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.05] hover:border-white/35 px-2.5 py-0.5 text-[10px] font-mono text-zinc-300 shrink-0 transition"
+                                                  >
+                                                    <Calendar className="w-2.5 h-2.5 text-zinc-400" />
+                                                    <span>
+                                                      {formatShortDateLabel(
+                                                        task.scheduled_date
+                                                      )}
+                                                      {task.scheduled_time
+                                                        ? ` · ${task.scheduled_time}`
+                                                        : ''}
+                                                    </span>
+                                                  </button>
+                                                )}
+                                              </>
                                             )}
                                           </div>
 
@@ -1461,6 +1648,19 @@ export function TaskManagementView({
                                                   task.time_spent_seconds
                                                 )}
                                               </span>
+                                            )}
+                                            {!isEditingTask && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  startEditingTask(task)
+                                                }
+                                                title="Rename task"
+                                                aria-label={`Rename ${task.title}`}
+                                                className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/10 hover:text-white transition"
+                                              >
+                                                <Pencil className="w-3.5 h-3.5" />
+                                              </button>
                                             )}
                                             <button
                                               type="button"
@@ -1549,6 +1749,10 @@ export function TaskManagementView({
                                                   dragItem?.kind ===
                                                     'subtask' &&
                                                   dragItem.id === sub.id;
+                                                const isEditingSubtask =
+                                                  editingItem?.kind ===
+                                                    'subtask' &&
+                                                  editingItem.id === sub.id;
 
                                                 return (
                                                   <motion.div
@@ -1578,6 +1782,7 @@ export function TaskManagementView({
                                                       <div
                                                         draggable={
                                                           !busy &&
+                                                          !isEditingSubtask &&
                                                           task.subtasks.length >
                                                             1
                                                         }
@@ -1599,7 +1804,7 @@ export function TaskManagementView({
                                                             : 'border-transparent hover:bg-white/[0.04]'
                                                         }`}
                                                       >
-                                                        <div className="flex items-center gap-2 min-w-0">
+                                                        <div className="flex items-center gap-2 min-w-0 flex-1">
                                                           {task.subtasks
                                                             .length > 1 && (
                                                             <button
@@ -1649,37 +1854,98 @@ export function TaskManagementView({
                                                               <Check className="w-2.5 h-2.5 stroke-[3]" />
                                                             )}
                                                           </button>
-                                                          <span
-                                                            className={`text-xs truncate ${
-                                                              sub.completed
-                                                                ? 'line-through text-zinc-500'
-                                                                : 'text-zinc-300'
-                                                            }`}
-                                                          >
-                                                            {sub.title}
-                                                          </span>
-                                                          {sub.scheduled_date && (
-                                                            <button
-                                                              type="button"
-                                                              onClick={() =>
-                                                                openScheduleEditor(
-                                                                  'subtask',
-                                                                  sub
-                                                                )
+                                                          {isEditingSubtask ? (
+                                                            <form
+                                                              onSubmit={
+                                                                handleSaveItemEdit
                                                               }
-                                                              title="Edit subtask schedule"
-                                                              className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.05] hover:border-white/35 px-2 py-0.5 text-[10px] font-mono text-zinc-300 shrink-0 transition"
+                                                              className="flex items-center gap-1 flex-1 min-w-0"
                                                             >
-                                                              <Calendar className="w-2.5 h-2.5 text-zinc-400" />
-                                                              <span>
-                                                                {formatShortDateLabel(
-                                                                  sub.scheduled_date
-                                                                )}
-                                                                {sub.scheduled_time
-                                                                  ? ` · ${sub.scheduled_time}`
-                                                                  : ''}
+                                                              <input
+                                                                type="text"
+                                                                required
+                                                                autoFocus
+                                                                maxLength={200}
+                                                                value={
+                                                                  editItemValue
+                                                                }
+                                                                onChange={(e) =>
+                                                                  setEditItemValue(
+                                                                    e.target
+                                                                      .value
+                                                                  )
+                                                                }
+                                                                onKeyDown={(
+                                                                  e
+                                                                ) => {
+                                                                  if (
+                                                                    e.key ===
+                                                                    'Escape'
+                                                                  ) {
+                                                                    cancelEditingItem();
+                                                                  }
+                                                                }}
+                                                                className="flex-1 min-w-0 rounded-md border border-white/25 bg-white/[0.08] px-2 py-0.5 text-xs text-white focus:border-white/50 focus:outline-none"
+                                                              />
+                                                              <button
+                                                                type="submit"
+                                                                disabled={
+                                                                  busy ||
+                                                                  !editItemValue.trim()
+                                                                }
+                                                                title="Save subtask title"
+                                                                aria-label="Save subtask title"
+                                                                className="rounded-md bg-white text-[#0A0A0C] hover:bg-zinc-200 disabled:opacity-40 p-0.5 transition shrink-0"
+                                                              >
+                                                                <Check className="w-3 h-3 stroke-[2.5]" />
+                                                              </button>
+                                                              <button
+                                                                type="button"
+                                                                onClick={
+                                                                  cancelEditingItem
+                                                                }
+                                                                title="Cancel edit"
+                                                                aria-label="Cancel subtask edit"
+                                                                className="rounded-md border border-white/15 p-0.5 text-zinc-400 hover:text-white transition shrink-0"
+                                                              >
+                                                                <X className="w-3 h-3" />
+                                                              </button>
+                                                            </form>
+                                                          ) : (
+                                                            <>
+                                                              <span
+                                                                className={`text-xs truncate ${
+                                                                  sub.completed
+                                                                    ? 'line-through text-zinc-500'
+                                                                    : 'text-zinc-300'
+                                                                }`}
+                                                              >
+                                                                {sub.title}
                                                               </span>
-                                                            </button>
+                                                              {sub.scheduled_date && (
+                                                                <button
+                                                                  type="button"
+                                                                  onClick={() =>
+                                                                    openScheduleEditor(
+                                                                      'subtask',
+                                                                      sub
+                                                                    )
+                                                                  }
+                                                                  title="Edit subtask schedule"
+                                                                  className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.05] hover:border-white/35 px-2 py-0.5 text-[10px] font-mono text-zinc-300 shrink-0 transition"
+                                                                >
+                                                                  <Calendar className="w-2.5 h-2.5 text-zinc-400" />
+                                                                  <span>
+                                                                    {formatShortDateLabel(
+                                                                      sub.scheduled_date
+                                                                    )}
+                                                                    {sub.scheduled_time
+                                                                      ? ` · ${sub.scheduled_time}`
+                                                                      : ''}
+                                                                  </span>
+                                                                </button>
+                                                              )}
+                                                            </>
                                                           )}
                                                         </div>
 
@@ -1691,6 +1957,21 @@ export function TaskManagementView({
                                                                 sub.time_spent_seconds
                                                               )}
                                                             </span>
+                                                          )}
+                                                          {!isEditingSubtask && (
+                                                            <button
+                                                              type="button"
+                                                              onClick={() =>
+                                                                startEditingSubtask(
+                                                                  sub
+                                                                )
+                                                              }
+                                                              title="Rename subtask"
+                                                              aria-label={`Rename ${sub.title}`}
+                                                              className="opacity-0 group-hover/sub:opacity-100 rounded-lg p-1 text-zinc-500 hover:bg-white/10 hover:text-white transition"
+                                                            >
+                                                              <Pencil className="w-3 h-3" />
+                                                            </button>
                                                           )}
                                                           <button
                                                             type="button"
