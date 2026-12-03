@@ -40,6 +40,7 @@ import {
   formatDateKeyDDMMYYYY,
 } from './KansoDateTimeInputs';
 import { TimeblockModal } from './TimeblockModal';
+import { YearCalendarGrid } from './YearCalendarGrid';
 import type {
   FocusSelection,
   FocusSession,
@@ -61,7 +62,7 @@ interface CalendarViewProps {
   onBackHome: () => void;
 }
 
-type CalendarMode = 'week' | 'day' | 'month';
+type CalendarMode = 'week' | 'day' | 'month' | 'year';
 
 type CalendarDropPreview =
   | { kind: 'timed'; dateKey: string; time: string }
@@ -223,6 +224,9 @@ function formatHourGutter(hour: number): string {
 
 function formatPeriodHeading(mode: CalendarMode, anchorKey: string): string {
   const d = parseLocalDateKey(anchorKey);
+  if (mode === 'year') {
+    return String(d.getFullYear());
+  }
   if (mode === 'day') {
     return d.toLocaleDateString('en-US', {
       weekday: 'long',
@@ -406,7 +410,7 @@ export function CalendarView({
   const [tbModalStartDate, setTbModalStartDate] = useState<string>(todayKey);
   const [tbModalEndDate, setTbModalEndDate] = useState<string>(todayKey);
   const [tbModalDefaultMode, setTbModalDefaultMode] = useState<
-    'timed' | 'all-day'
+    'timed' | 'all-day' | 'month'
   >('timed');
   const [tbDragRange, setTbDragRange] = useState<{
     anchor: string;
@@ -482,7 +486,7 @@ export function CalendarView({
 
   // Scroll timeline cleanly to 06:00 when entering Day/Week timeline
   useEffect(() => {
-    if (viewMode === 'month') {
+    if (viewMode === 'month' || viewMode === 'year') {
       didInitialScrollRef.current = false;
       return;
     }
@@ -634,6 +638,17 @@ export function CalendarView({
   const visibleDateKeys = useMemo(() => {
     if (viewMode === 'day') return [anchorDateKey];
     if (viewMode === 'week') return getWeekDateKeys(anchorDateKey);
+    if (viewMode === 'year') {
+      const yr = parseLocalDateKey(anchorDateKey).getFullYear();
+      const keys: string[] = [];
+      for (let m = 0; m < 12; m++) {
+        const days = new Date(yr, m + 1, 0).getDate();
+        for (let day = 1; day <= days; day++) {
+          keys.push(toLocalDateKey(new Date(yr, m, day)));
+        }
+      }
+      return keys;
+    }
     return getMonthGridCells(anchorDateKey)
       .filter((c) => c.inMonth)
       .map((c) => c.dateKey);
@@ -700,12 +715,17 @@ export function CalendarView({
     void loadTimeblocks();
   }, [loadTimeblocks]);
 
+  const dayScopedTimeblocks = useMemo(
+    () => timeblocks.filter((tb) => tb.scope !== 'month'),
+    [timeblocks]
+  );
+
   const openTimeblockModal = useCallback(
     (opts?: {
       timeblock?: Timeblock | null;
       startDate?: string;
       endDate?: string;
-      defaultMode?: 'timed' | 'all-day';
+      defaultMode?: 'timed' | 'all-day' | 'month';
     }) => {
       setError(null);
       setHoveredCalendarItem(null);
@@ -766,7 +786,7 @@ export function CalendarView({
   }, [tbDragRange, openTimeblockModal]);
 
   function getTimeblocksForDate(dateKey: string): Timeblock[] {
-    return timeblocks.filter(
+    return dayScopedTimeblocks.filter(
       (tb) => tb.start_date <= dateKey && dateKey <= tb.end_date
     );
   }
@@ -920,6 +940,12 @@ export function CalendarView({
       const nextAnchor = shiftDateKey(anchorDateKey, dir * 7);
       setAnchorDateKey(nextAnchor);
       setSelectedDateKey(shiftDateKey(selectedDateKey, dir * 7));
+      return;
+    }
+    if (viewMode === 'year') {
+      const nextYear = shiftMonthKey(anchorDateKey, dir * 12);
+      setAnchorDateKey(nextYear);
+      setSelectedDateKey(nextYear);
       return;
     }
     const nextMonth = shiftMonthKey(anchorDateKey, dir);
@@ -1458,7 +1484,9 @@ export function CalendarView({
                   ? 'Day'
                   : viewMode === 'week'
                     ? 'Week'
-                    : 'Month'}
+                    : viewMode === 'month'
+                      ? 'Month'
+                      : 'Year'}
                 : {formatLoggedDuration(periodStats.visibleFocusSeconds)}
               </span>
             </span>
@@ -1518,9 +1546,10 @@ export function CalendarView({
               </button>
             </div>
 
-            {/* Day / Week / Month Switcher */}
+            {/* Day / Week / Month / Year Switcher */}
             <div className="inline-flex items-center rounded-full border border-white/15 bg-[#121216] p-1 shrink-0">
-              {(['day', 'week', 'month'] as CalendarMode[]).map((mode) => (
+              {(['day', 'week', 'month', 'year'] as CalendarMode[]).map(
+                (mode) => (
                 <button
                   key={mode}
                   type="button"
@@ -1536,7 +1565,8 @@ export function CalendarView({
                 >
                   {mode}
                 </button>
-              ))}
+              )
+              )}
             </div>
 
             {/* Primary Actions */}
@@ -1610,7 +1640,29 @@ export function CalendarView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left/Center Surface: Week / Day Timeline OR Month Grid */}
         <section className="lg:col-span-8 rounded-3xl border border-white/15 bg-[#121216]/90 backdrop-blur-xl overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.65)]">
-          {viewMode === 'month' ? (
+          {viewMode === 'year' ? (
+            <YearCalendarGrid
+              year={parseLocalDateKey(anchorDateKey).getFullYear()}
+              todayKey={todayKey}
+              selectedDateKey={selectedDateKey}
+              scheduledItemsByDate={scheduledItemsByDate}
+              sessionsByDate={sessionsByDate}
+              timeblocks={timeblocks}
+              onOpenMonth={(firstOfMonthKey) => {
+                setAnchorDateKey(firstOfMonthKey);
+                setSelectedDateKey(firstOfMonthKey);
+                setViewMode('month');
+              }}
+              onEditTimeblock={(tb) => openTimeblockModal({ timeblock: tb })}
+              onCreateMonthTimeblock={(startDate, endDate) =>
+                openTimeblockModal({
+                  startDate,
+                  endDate,
+                  defaultMode: 'month',
+                })
+              }
+            />
+          ) : viewMode === 'month' ? (
             <div className="p-4 sm:p-5">
               {/* Weekday Header */}
               <div className="grid grid-cols-7 gap-2 mb-2.5">
@@ -1629,7 +1681,7 @@ export function CalendarView({
                 {monthWeeks.map((weekCells) => {
                   const weekStart = weekCells[0].dateKey;
                   const weekEnd = weekCells[weekCells.length - 1].dateKey;
-                  const weekTimeblocks = timeblocks.filter(
+                  const weekTimeblocks = dayScopedTimeblocks.filter(
                     (tb) => tb.end_date >= weekStart && tb.start_date <= weekEnd
                   );
 
@@ -2018,7 +2070,7 @@ export function CalendarView({
                   {(() => {
                     const spanStart = timelineDays[0];
                     const spanEnd = timelineDays[timelineDays.length - 1];
-                    const connectedBlocks = timeblocks.filter(
+                    const connectedBlocks = dayScopedTimeblocks.filter(
                       (tb) =>
                         !tb.start_time &&
                         tb.end_date >= spanStart &&

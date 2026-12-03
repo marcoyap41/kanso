@@ -171,6 +171,7 @@ async function initDb() {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       label VARCHAR(120) NOT NULL,
       color VARCHAR(32) NOT NULL DEFAULT '#38BDF8',
+      scope VARCHAR(10) NOT NULL DEFAULT 'day',
       start_date VARCHAR(10) NOT NULL,
       end_date VARCHAR(10) NOT NULL,
       start_time VARCHAR(5),
@@ -178,6 +179,7 @@ async function initDb() {
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+    ALTER TABLE calendar_timeblocks ADD COLUMN IF NOT EXISTS scope VARCHAR(10) NOT NULL DEFAULT 'day';
     CREATE INDEX IF NOT EXISTS calendar_timeblocks_user_dates_idx
       ON calendar_timeblocks (user_id, start_date, end_date);
   `);

@@ -104,6 +104,7 @@ export interface Timeblock {
   user_id: number;
   label: string;
   color: string;
+  scope: 'day' | 'month';
   start_date: string; // YYYY-MM-DD
   end_date: string; // YYYY-MM-DD
   start_time?: string | null; // HH:MM (24h) or null for all-day

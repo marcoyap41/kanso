@@ -2233,6 +2233,8 @@ function parseTimeblockPayload(body) {
     return { error: 'color must be a 6-digit hex color (e.g. #38BDF8)' };
   }
 
+  const scope = body?.scope === 'month' ? 'month' : 'day';
+
   const startDate =
     typeof body?.start_date === 'string' ? body.start_date.trim() : '';
   const endDate =
@@ -2244,35 +2246,38 @@ function parseTimeblockPayload(body) {
     return { error: 'end_date must be on or after start_date' };
   }
 
-  const rawStartTime = body?.start_time;
-  const rawEndTime = body?.end_time;
-  const hasStart =
-    rawStartTime !== undefined && rawStartTime !== null && String(rawStartTime).trim() !== '';
-  const hasEnd =
-    rawEndTime !== undefined && rawEndTime !== null && String(rawEndTime).trim() !== '';
-
-  if (hasStart !== hasEnd) {
-    return { error: 'Both start_time and end_time are required for timed timeblocks' };
-  }
-
   let startTime = null;
   let endTime = null;
-  if (hasStart && hasEnd) {
-    const s = String(rawStartTime).trim();
-    const e = String(rawEndTime).trim();
-    if (!isValidTimeStr(s) || !isValidTimeStr(e)) {
-      return { error: 'start_time and end_time must be 24-hour HH:MM' };
+  if (scope !== 'month') {
+    const rawStartTime = body?.start_time;
+    const rawEndTime = body?.end_time;
+    const hasStart =
+      rawStartTime !== undefined && rawStartTime !== null && String(rawStartTime).trim() !== '';
+    const hasEnd =
+      rawEndTime !== undefined && rawEndTime !== null && String(rawEndTime).trim() !== '';
+
+    if (hasStart !== hasEnd) {
+      return { error: 'Both start_time and end_time are required for timed timeblocks' };
     }
-    if (e <= s) {
-      return { error: 'end_time must be after start_time' };
+
+    if (hasStart && hasEnd) {
+      const s = String(rawStartTime).trim();
+      const e = String(rawEndTime).trim();
+      if (!isValidTimeStr(s) || !isValidTimeStr(e)) {
+        return { error: 'start_time and end_time must be 24-hour HH:MM' };
+      }
+      if (e <= s) {
+        return { error: 'end_time must be after start_time' };
+      }
+      startTime = s;
+      endTime = e;
     }
-    startTime = s;
-    endTime = e;
   }
 
   return {
     label,
     color: rawColor.toUpperCase(),
+    scope,
     startDate,
     endDate,
     startTime,
@@ -2305,7 +2310,7 @@ app.get('/api/timeblocks', authMiddleware, async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT id, user_id, label, color, start_date, end_date, start_time, end_time, created_at, updated_at
+      `SELECT id, user_id, label, color, scope, start_date, end_date, start_time, end_time, created_at, updated_at
        FROM calendar_timeblocks
        WHERE ${conditions.join(' AND ')}
        ORDER BY start_date ASC, start_time ASC NULLS FIRST, id ASC`,
@@ -2326,13 +2331,14 @@ app.post('/api/timeblocks', authMiddleware, async (req, res) => {
 
   try {
     const result = await pool.query(
-      `INSERT INTO calendar_timeblocks (user_id, label, color, start_date, end_date, start_time, end_time)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, user_id, label, color, start_date, end_date, start_time, end_time, created_at, updated_at`,
+      `INSERT INTO calendar_timeblocks (user_id, label, color, scope, start_date, end_date, start_time, end_time)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, user_id, label, color, scope, start_date, end_date, start_time, end_time, created_at, updated_at`,
       [
         req.user.id,
         parsed.label,
         parsed.color,
+        parsed.scope,
         parsed.startDate,
         parsed.endDate,
         parsed.startTime,
@@ -2360,12 +2366,13 @@ app.patch('/api/timeblocks/:id', authMiddleware, async (req, res) => {
   try {
     const result = await pool.query(
       `UPDATE calendar_timeblocks
-       SET label = $1, color = $2, start_date = $3, end_date = $4, start_time = $5, end_time = $6, updated_at = NOW()
-       WHERE id = $7 AND user_id = $8
-       RETURNING id, user_id, label, color, start_date, end_date, start_time, end_time, created_at, updated_at`,
+       SET label = $1, color = $2, scope = $3, start_date = $4, end_date = $5, start_time = $6, end_time = $7, updated_at = NOW()
+       WHERE id = $8 AND user_id = $9
+       RETURNING id, user_id, label, color, scope, start_date, end_date, start_time, end_time, created_at, updated_at`,
       [
         parsed.label,
         parsed.color,
+        parsed.scope,
         parsed.startDate,
         parsed.endDate,
         parsed.startTime,

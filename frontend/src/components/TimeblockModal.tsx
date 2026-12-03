@@ -18,11 +18,43 @@ const TIMEBLOCK_PALETTE = [
   { label: 'Pure White', hex: '#FFFFFF' },
 ] as const;
 
+const MONTH_OPTIONS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function toMonthKey(dateKey: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
+    ? dateKey.slice(0, 7)
+    : new Date().toISOString().slice(0, 7);
+}
+
+function firstDayOfMonthKey(monthKey: string): string {
+  return `${monthKey}-01`;
+}
+
+function lastDayOfMonthKey(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return `${monthKey}-28`;
+  const lastDay = new Date(y, m, 0).getDate();
+  return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+}
+
 interface TimeblockModalProps {
   open: boolean;
   initialDateKey: string;
   initialEndDateKey?: string;
-  initialMode?: 'timed' | 'all-day';
+  initialMode?: 'timed' | 'all-day' | 'month';
   initialTimeblock: Timeblock | null;
   onClose: () => void;
   onSaved: () => Promise<void>;
@@ -39,9 +71,15 @@ export function TimeblockModal({
 }: TimeblockModalProps) {
   const [label, setLabel] = useState('');
   const [color, setColor] = useState<string>('#38BDF8');
-  const [mode, setMode] = useState<'timed' | 'all-day'>('timed');
+  const [mode, setMode] = useState<'timed' | 'all-day' | 'month'>('timed');
   const [startDate, setStartDate] = useState(initialDateKey);
   const [endDate, setEndDate] = useState(initialDateKey);
+  const [startMonthKey, setStartMonthKey] = useState(() =>
+    toMonthKey(initialDateKey)
+  );
+  const [endMonthKey, setEndMonthKey] = useState(() =>
+    toMonthKey(initialDateKey)
+  );
   const [startTime, setStartTime] = useState('09:00');
   const [endTime, setEndTime] = useState('11:00');
   const [busy, setBusy] = useState(false);
@@ -53,24 +91,31 @@ export function TimeblockModal({
     if (initialTimeblock) {
       setLabel(initialTimeblock.label);
       setColor(initialTimeblock.color || '#38BDF8');
-      const isTimed = Boolean(
-        initialTimeblock.start_time && initialTimeblock.end_time
-      );
-      setMode(isTimed ? 'timed' : 'all-day');
+      const nextMode: 'timed' | 'all-day' | 'month' =
+        initialTimeblock.scope === 'month'
+          ? 'month'
+          : initialTimeblock.start_time && initialTimeblock.end_time
+            ? 'timed'
+            : 'all-day';
+      setMode(nextMode);
       setStartDate(initialTimeblock.start_date);
       setEndDate(initialTimeblock.end_date);
+      setStartMonthKey(toMonthKey(initialTimeblock.start_date));
+      setEndMonthKey(toMonthKey(initialTimeblock.end_date));
       setStartTime(initialTimeblock.start_time || '09:00');
       setEndTime(initialTimeblock.end_time || '11:00');
     } else {
+      const resolvedEnd =
+        initialEndDateKey && initialEndDateKey >= initialDateKey
+          ? initialEndDateKey
+          : initialDateKey;
       setLabel('');
       setColor('#38BDF8');
       setMode(initialMode);
       setStartDate(initialDateKey);
-      setEndDate(
-        initialEndDateKey && initialEndDateKey >= initialDateKey
-          ? initialEndDateKey
-          : initialDateKey
-      );
+      setEndDate(resolvedEnd);
+      setStartMonthKey(toMonthKey(initialDateKey));
+      setEndMonthKey(toMonthKey(resolvedEnd));
       setStartTime('09:00');
       setEndTime('11:00');
     }
@@ -95,6 +140,24 @@ export function TimeblockModal({
 
   if (!open) return null;
 
+  const [startYearStr, startMonStr] = startMonthKey.split('-');
+  const [endYearStr, endMonStr] = endMonthKey.split('-');
+
+  function updateStartMonth(yearNum: number, monthNum: number) {
+    const safeYear = Math.max(1970, Math.min(2100, yearNum || 2026));
+    const next = `${safeYear}-${String(monthNum).padStart(2, '0')}`;
+    setStartMonthKey(next);
+    if (next > endMonthKey) {
+      setEndMonthKey(next);
+    }
+  }
+
+  function updateEndMonth(yearNum: number, monthNum: number) {
+    const safeYear = Math.max(1970, Math.min(2100, yearNum || 2026));
+    const next = `${safeYear}-${String(monthNum).padStart(2, '0')}`;
+    setEndMonthKey(next);
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmedLabel = label.trim();
@@ -102,30 +165,53 @@ export function TimeblockModal({
       setError('Please enter a label for this timeblock.');
       return;
     }
-    if (!startDate || !endDate) {
-      setError('Please enter valid start and end dates.');
-      return;
-    }
-    if (endDate < startDate) {
-      setError('End date must be on or after start date.');
-      return;
-    }
-    if (mode === 'timed') {
-      if (!startTime || !endTime) {
-        setError('Please enter both start and end times.');
+
+    let finalStartDate = startDate;
+    let finalEndDate = endDate;
+    let finalScope: 'day' | 'month' = 'day';
+
+    if (mode === 'month') {
+      if (
+        !/^\d{4}-(0[1-9]|1[0-2])$/.test(startMonthKey) ||
+        !/^\d{4}-(0[1-9]|1[0-2])$/.test(endMonthKey)
+      ) {
+        setError('Please choose valid start and end months.');
         return;
       }
-      if (endTime <= startTime) {
-        setError('End time must be after start time.');
+      if (endMonthKey < startMonthKey) {
+        setError('End month must be on or after start month.');
         return;
+      }
+      finalScope = 'month';
+      finalStartDate = firstDayOfMonthKey(startMonthKey);
+      finalEndDate = lastDayOfMonthKey(endMonthKey);
+    } else {
+      if (!startDate || !endDate) {
+        setError('Please enter valid start and end dates.');
+        return;
+      }
+      if (endDate < startDate) {
+        setError('End date must be on or after start date.');
+        return;
+      }
+      if (mode === 'timed') {
+        if (!startTime || !endTime) {
+          setError('Please enter both start and end times.');
+          return;
+        }
+        if (endTime <= startTime) {
+          setError('End time must be after start time.');
+          return;
+        }
       }
     }
 
     const payload = {
       label: trimmedLabel,
       color,
-      start_date: startDate,
-      end_date: endDate,
+      scope: finalScope,
+      start_date: finalStartDate,
+      end_date: finalEndDate,
       start_time: mode === 'timed' ? startTime : null,
       end_time: mode === 'timed' ? endTime : null,
     };
@@ -234,7 +320,11 @@ export function TimeblockModal({
               maxLength={120}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              placeholder="e.g. Deep Work, Finals Week, Class"
+              placeholder={
+                mode === 'month'
+                  ? 'e.g. Semester 1, Internship, Thesis Sprint'
+                  : 'e.g. Deep Work, Finals Week, Class'
+              }
               className="w-full rounded-xl border border-white/15 bg-white/[0.07] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:border-white/40 focus:outline-none"
             />
           </div>
@@ -262,8 +352,8 @@ export function TimeblockModal({
             </div>
           </div>
 
-          {/* Type Toggle: Timed vs All Day / Days */}
-          <div className="grid grid-cols-2 gap-1 rounded-full border border-white/15 bg-[#0A0A0C] p-1">
+          {/* Type Toggle: Timed vs Days vs Months */}
+          <div className="grid grid-cols-3 gap-1 rounded-full border border-white/15 bg-[#0A0A0C] p-1">
             <button
               type="button"
               onClick={() => setMode('timed')}
@@ -284,38 +374,132 @@ export function TimeblockModal({
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
-              All Day / Days
+              Days
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('month')}
+              className={`rounded-full py-1.5 text-xs font-medium transition ${
+                mode === 'month'
+                  ? 'bg-white text-[#0A0A0C] font-semibold'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              Months
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                Start Date (DD/MM/YYYY)
-              </label>
-              <KansoDateInput
-                value={startDate}
-                onChange={(next) => {
-                  setStartDate(next);
-                  if (next && (!endDate || next > endDate)) {
-                    setEndDate(next);
-                  }
-                }}
-                required
-              />
-            </div>
+          {mode === 'month' ? (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Start Month
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={Number(startMonStr) || 1}
+                      onChange={(e) =>
+                        updateStartMonth(
+                          Number(startYearStr),
+                          Number(e.target.value)
+                        )
+                      }
+                      className="flex-1 rounded-xl border border-white/15 bg-[#0A0A0C] px-2.5 py-2 text-xs text-white focus:border-white/40 focus:outline-none"
+                    >
+                      {MONTH_OPTIONS.map((mName, idx) => (
+                        <option key={mName} value={idx + 1}>
+                          {mName}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={1970}
+                      max={2100}
+                      value={Number(startYearStr) || 2026}
+                      onChange={(e) =>
+                        updateStartMonth(
+                          Number(e.target.value),
+                          Number(startMonStr) || 1
+                        )
+                      }
+                      className="w-20 rounded-xl border border-white/15 bg-white/[0.07] px-2.5 py-2 text-xs font-mono text-white focus:border-white/40 focus:outline-none"
+                    />
+                  </div>
+                </div>
 
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                End Date (DD/MM/YYYY)
-              </label>
-              <KansoDateInput
-                value={endDate}
-                onChange={setEndDate}
-                required
-              />
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    End Month
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={Number(endMonStr) || 1}
+                      onChange={(e) =>
+                        updateEndMonth(
+                          Number(endYearStr),
+                          Number(e.target.value)
+                        )
+                      }
+                      className="flex-1 rounded-xl border border-white/15 bg-[#0A0A0C] px-2.5 py-2 text-xs text-white focus:border-white/40 focus:outline-none"
+                    >
+                      {MONTH_OPTIONS.map((mName, idx) => (
+                        <option key={mName} value={idx + 1}>
+                          {mName}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={1970}
+                      max={2100}
+                      value={Number(endYearStr) || 2026}
+                      onChange={(e) =>
+                        updateEndMonth(
+                          Number(e.target.value),
+                          Number(endMonStr) || 1
+                        )
+                      }
+                      className="w-20 rounded-xl border border-white/15 bg-white/[0.07] px-2.5 py-2 text-xs font-mono text-white focus:border-white/40 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+              <p className="text-[11px] text-zinc-500">
+                Monthly timeblocks appear only in the Year view.
+              </p>
             </div>
-          </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  Start Date (DD/MM/YYYY)
+                </label>
+                <KansoDateInput
+                  value={startDate}
+                  onChange={(next) => {
+                    setStartDate(next);
+                    if (next && (!endDate || next > endDate)) {
+                      setEndDate(next);
+                    }
+                  }}
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  End Date (DD/MM/YYYY)
+                </label>
+                <KansoDateInput
+                  value={endDate}
+                  onChange={setEndDate}
+                  required
+                />
+              </div>
+            </div>
+          )}
 
           {mode === 'timed' && (
             <div className="grid grid-cols-2 gap-3">
