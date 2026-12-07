@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { LayoutGroup, motion } from 'framer-motion';
 import {
   Calendar,
@@ -219,6 +219,66 @@ export function TaskManagementView({
   const dragPreviewRef = useRef<DragPreview | null>(null);
   const didDropRef = useRef(false);
   const lastSwapRef = useRef<{ targetId: number; at: number } | null>(null);
+  const dragPointerYRef = useRef<number | null>(null);
+
+  // Smooth viewport edge auto-scrolling while dragging tall projects/tasks/subtasks
+  useEffect(() => {
+    if (!dragItem) {
+      dragPointerYRef.current = null;
+      return;
+    }
+
+    let rafId: number | null = null;
+    const EDGE_ZONE = 135;
+    const MIN_SPEED = 4;
+    const MAX_SPEED = 24;
+
+    const handleWindowDragOver = (e: DragEvent) => {
+      if (e.clientY > 0 || e.clientX > 0) {
+        dragPointerYRef.current = e.clientY;
+      }
+    };
+
+    const handleDragFinish = () => {
+      dragPointerYRef.current = null;
+    };
+
+    const tick = () => {
+      const pointerY = dragPointerYRef.current;
+      if (pointerY !== null && dragItemRef.current) {
+        const vh = window.innerHeight;
+        let scrollDelta = 0;
+
+        if (pointerY > vh - EDGE_ZONE) {
+          const intensity = Math.min(1, (pointerY - (vh - EDGE_ZONE)) / EDGE_ZONE);
+          scrollDelta = MIN_SPEED + intensity * intensity * (MAX_SPEED - MIN_SPEED);
+        } else if (pointerY < EDGE_ZONE) {
+          const intensity = Math.min(1, (EDGE_ZONE - pointerY) / EDGE_ZONE);
+          scrollDelta = -(MIN_SPEED + intensity * intensity * (MAX_SPEED - MIN_SPEED));
+        }
+
+        if (scrollDelta !== 0) {
+          window.scrollBy({ top: scrollDelta, behavior: 'auto' });
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    window.addEventListener('dragover', handleWindowDragOver, true);
+    window.addEventListener('dragend', handleDragFinish, true);
+    window.addEventListener('drop', handleDragFinish, true);
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.removeEventListener('dragover', handleWindowDragOver, true);
+      window.removeEventListener('dragend', handleDragFinish, true);
+      window.removeEventListener('drop', handleDragFinish, true);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      dragPointerYRef.current = null;
+    };
+  }, [dragItem]);
 
   const baseBoards = optimisticBoards ?? boards;
   const displayBoards = dragPreview
@@ -287,6 +347,7 @@ export function TaskManagementView({
     dragItemRef.current = null;
     dragPreviewRef.current = null;
     lastSwapRef.current = null;
+    dragPointerYRef.current = null;
     setDragItem(null);
     setDragPreview(null);
   }
@@ -315,6 +376,7 @@ export function TaskManagementView({
     }
     didDropRef.current = false;
     lastSwapRef.current = null;
+    dragPointerYRef.current = e.clientY;
     dragItemRef.current = item;
     const initialPreview: DragPreview = {
       kind: item.kind,

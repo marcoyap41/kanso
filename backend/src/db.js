@@ -61,6 +61,7 @@ async function initDb() {
       name VARCHAR(120) NOT NULL,
       color VARCHAR(32) NOT NULL DEFAULT '#FFFFFF',
       highlighted BOOLEAN NOT NULL DEFAULT FALSE,
+      card_size VARCHAR(16) NOT NULL DEFAULT 'md',
       home_x DOUBLE PRECISION,
       home_y DOUBLE PRECISION,
       spotlight_x DOUBLE PRECISION,
@@ -70,6 +71,7 @@ async function initDb() {
     );
 
     ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS highlighted BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS card_size VARCHAR(16) NOT NULL DEFAULT 'md';
     ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS home_x DOUBLE PRECISION;
     ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS home_y DOUBLE PRECISION;
     ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS spotlight_x DOUBLE PRECISION;
@@ -82,12 +84,14 @@ async function initDb() {
       name VARCHAR(160) NOT NULL,
       description TEXT DEFAULT '',
       highlighted BOOLEAN NOT NULL DEFAULT FALSE,
+      card_size VARCHAR(16) NOT NULL DEFAULT 'md',
       position INTEGER NOT NULL DEFAULT 0,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
 
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS highlighted BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS card_size VARCHAR(16) NOT NULL DEFAULT 'md';
 
     CREATE TABLE IF NOT EXISTS tasks (
       id SERIAL PRIMARY KEY,

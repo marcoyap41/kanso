@@ -1,4 +1,5 @@
 import type {
+  CardSize,
   FocusSession,
   MonthlyTarget,
   Project,
@@ -251,6 +252,7 @@ export const api = {
       name?: string;
       color?: string;
       highlighted?: boolean;
+      card_size?: CardSize;
       home_x?: number | null;
       home_y?: number | null;
       spotlight_x?: number | null;
@@ -285,7 +287,12 @@ export const api = {
 
   updateProject: (
     id: number,
-    payload: { name?: string; description?: string; highlighted?: boolean }
+    payload: {
+      name?: string;
+      description?: string;
+      highlighted?: boolean;
+      card_size?: CardSize;
+    }
   ) =>
     request<Project>(`/api/projects/${id}`, {
       method: 'PATCH',

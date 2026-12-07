@@ -11,6 +11,8 @@ import {
   type PanInfo,
 } from 'framer-motion';
 
+import type { CardSize } from '@/types/kanso';
+
 interface FloatingBoardCardProps {
   /** Current persisted/default target coordinates */
   targetX: number;
@@ -25,6 +27,10 @@ interface FloatingBoardCardProps {
   canvasRef: React.RefObject<HTMLDivElement | null>;
   /** Called once the card finishes gliding/bouncing to its new resting spot */
   onCommitPosition: (x: number, y: number) => void;
+  /** Optional S/M/L size control surfaced when Drag Mode is active */
+  size?: CardSize;
+  accentColor?: string;
+  onChangeSize?: (size: CardSize) => void;
   /** Optional SVG tether line rendered in sync with this card's x/y MotionValues */
   tether?: {
     color: string;
@@ -58,6 +64,9 @@ export function FloatingBoardCard({
   dragMode,
   canvasRef,
   onCommitPosition,
+  size = 'md',
+  accentColor,
+  onChangeSize,
   tether,
   style,
   className = '',
@@ -436,6 +445,42 @@ export function FloatingBoardCard({
         >
           {children}
         </motion.div>
+
+        {dragMode && onChangeSize && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="pointer-events-auto absolute -top-3.5 right-3 z-20 inline-flex items-center gap-0.5 rounded-full border border-white/20 bg-[#121216]/95 p-0.5 backdrop-blur-xl shadow-[0_6px_18px_rgba(0,0,0,0.7)]"
+            role="group"
+            aria-label="Board size"
+          >
+            {(['sm', 'md', 'lg'] as const).map((opt) => {
+              const active = size === opt;
+              const label = opt === 'sm' ? 'S' : opt === 'md' ? 'M' : 'L';
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => onChangeSize(opt)}
+                  style={
+                    active && accentColor
+                      ? { backgroundColor: accentColor, color: '#0A0A0C' }
+                      : undefined
+                  }
+                  className={`h-5 min-w-[20px] rounded-full px-1.5 text-[10px] font-mono font-bold transition ${
+                    active
+                      ? accentColor
+                        ? ''
+                        : 'bg-white text-[#0A0A0C]'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </motion.div>
     </>
   );

@@ -52,12 +52,15 @@ export interface FocusSession {
   session_date: string;
 }
 
+export type CardSize = 'sm' | 'md' | 'lg';
+
 export interface Project {
   id: number;
   board_id: number;
   name: string;
   description: string;
   highlighted?: boolean;
+  card_size?: CardSize;
   position: number;
   created_at?: string;
   tasks: Task[];
@@ -68,6 +71,7 @@ export interface TaskBoard {
   name: string;
   color: string;
   highlighted?: boolean;
+  card_size?: CardSize;
   home_x?: number | null;
   home_y?: number | null;
   spotlight_x?: number | null;
