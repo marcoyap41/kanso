@@ -57,6 +57,7 @@ export interface Project {
   board_id: number;
   name: string;
   description: string;
+  highlighted?: boolean;
   position: number;
   created_at?: string;
   tasks: Task[];
@@ -66,6 +67,7 @@ export interface TaskBoard {
   id: number;
   name: string;
   color: string;
+  highlighted?: boolean;
   position: number;
   created_at?: string;
   projects: Project[];

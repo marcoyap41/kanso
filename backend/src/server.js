@@ -633,14 +633,14 @@ async function ensureOwned(table, id, userId) {
 async function fetchUserHierarchy(userId) {
   const [boardsRes, projectsRes, tasksRes, subtasksRes] = await Promise.all([
     pool.query(
-      `SELECT id, name, color, position, created_at
+      `SELECT id, name, color, highlighted, position, created_at
        FROM task_boards
        WHERE user_id = $1
        ORDER BY position ASC, id ASC`,
       [userId]
     ),
     pool.query(
-      `SELECT id, board_id, name, description, position, created_at
+      `SELECT id, board_id, name, description, highlighted, position, created_at
        FROM projects
        WHERE user_id = $1
        ORDER BY position ASC, id ASC`,
@@ -1438,7 +1438,7 @@ app.post('/api/boards', authMiddleware, async (req, res) => {
     const insertRes = await pool.query(
       `INSERT INTO task_boards (user_id, name, color, position)
        VALUES ($1, $2, $3, $4)
-       RETURNING id, name, color, position, created_at`,
+       RETURNING id, name, color, highlighted, position, created_at`,
       [req.user.id, name, color, max_pos + 1]
     );
 
@@ -1469,7 +1469,7 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
   const boardId = parseId(req.params.id);
   if (!boardId) return res.status(400).json({ error: 'Invalid board ID' });
 
-  const { name, color } = req.body || {};
+  const { name, color, highlighted } = req.body || {};
   const updates = [];
   const values = [];
 
@@ -1485,6 +1485,11 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
     updates.push(`color = $${values.length}`);
   }
 
+  if (typeof highlighted === 'boolean') {
+    values.push(highlighted);
+    updates.push(`highlighted = $${values.length}`);
+  }
+
   if (updates.length === 0) {
     return res.status(400).json({ error: 'No valid update fields provided' });
   }
@@ -1495,7 +1500,7 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
       `UPDATE task_boards
        SET ${updates.join(', ')}
        WHERE id = $${values.length - 1} AND user_id = $${values.length}
-       RETURNING id, name, color, position, created_at`,
+       RETURNING id, name, color, highlighted, position, created_at`,
       values
     );
 
@@ -1541,7 +1546,7 @@ app.post('/api/projects', authMiddleware, async (req, res) => {
     const result = await pool.query(
       `INSERT INTO projects (board_id, user_id, name, description, position)
        VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, board_id, name, description, position, created_at`,
+       RETURNING id, board_id, name, description, highlighted, position, created_at`,
       [boardId, req.user.id, name, description, nextPos]
     );
     return res.status(201).json({ ...result.rows[0], tasks: [] });
@@ -1574,7 +1579,7 @@ app.patch('/api/projects/:id', authMiddleware, async (req, res) => {
   const projectId = parseId(req.params.id);
   if (!projectId) return res.status(400).json({ error: 'Invalid project ID' });
 
-  const { name, description } = req.body || {};
+  const { name, description, highlighted } = req.body || {};
   const updates = [];
   const values = [];
 
@@ -1590,6 +1595,11 @@ app.patch('/api/projects/:id', authMiddleware, async (req, res) => {
     updates.push(`description = $${values.length}`);
   }
 
+  if (typeof highlighted === 'boolean') {
+    values.push(highlighted);
+    updates.push(`highlighted = $${values.length}`);
+  }
+
   if (updates.length === 0) {
     return res.status(400).json({ error: 'No valid update fields provided' });
   }
@@ -1600,7 +1610,7 @@ app.patch('/api/projects/:id', authMiddleware, async (req, res) => {
       `UPDATE projects
        SET ${updates.join(', ')}
        WHERE id = $${values.length - 1} AND user_id = $${values.length}
-       RETURNING id, board_id, name, description, position, created_at`,
+       RETURNING id, board_id, name, description, highlighted, position, created_at`,
       values
     );
 

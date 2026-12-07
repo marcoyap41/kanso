@@ -14,6 +14,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -478,6 +479,20 @@ export function TaskManagementView({
       if (selectedBoardId === boardId) {
         setSelectedBoardId(null);
       }
+    });
+  }
+
+  async function handleToggleBoardHighlight(board: TaskBoard) {
+    await runAction(async () => {
+      await api.updateBoard(board.id, { highlighted: !board.highlighted });
+    });
+  }
+
+  async function handleToggleProjectHighlight(project: Project) {
+    await runAction(async () => {
+      await api.updateProject(project.id, {
+        highlighted: !project.highlighted,
+      });
     });
   }
 
@@ -1040,11 +1055,40 @@ export function TaskManagementView({
                       </div>
                     </div>
 
-                    {/* Edit / Delete Board actions on hover */}
+                    {/* Edit / Highlight / Delete Board actions */}
                     <div
-                      className="mt-3 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                      className={`mt-3 flex items-center gap-1.5 transition-opacity ${
+                        board.highlighted
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover:opacity-100'
+                      }`}
                       onClick={(e) => e.stopPropagation()}
                     >
+                      <button
+                        type="button"
+                        onClick={() => handleToggleBoardHighlight(board)}
+                        disabled={busy}
+                        title={
+                          board.highlighted
+                            ? 'Remove board highlight on Home'
+                            : 'Highlight board on Home'
+                        }
+                        aria-label={
+                          board.highlighted
+                            ? `Remove highlight from ${board.name}`
+                            : `Highlight ${board.name} on Home`
+                        }
+                        style={
+                          board.highlighted ? { color: board.color } : undefined
+                        }
+                        className={`rounded-lg p-1 transition hover:bg-white/10 ${
+                          board.highlighted
+                            ? ''
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1053,7 +1097,11 @@ export function TaskManagementView({
                           setEditBoardColor(board.color);
                         }}
                         title="Edit board name or color"
-                        className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white transition"
+                        className={`rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white transition ${
+                          board.highlighted
+                            ? 'opacity-0 group-hover:opacity-100'
+                            : ''
+                        }`}
                       >
                         <Palette className="w-3.5 h-3.5" />
                       </button>
@@ -1061,7 +1109,11 @@ export function TaskManagementView({
                         type="button"
                         onClick={() => handleDeleteBoard(board.id)}
                         title="Delete board"
-                        className="rounded-lg p-1 text-zinc-400 hover:bg-rose-500/20 hover:text-rose-300 transition"
+                        className={`rounded-lg p-1 text-zinc-400 hover:bg-rose-500/20 hover:text-rose-300 transition ${
+                          board.highlighted
+                            ? 'opacity-0 group-hover:opacity-100'
+                            : ''
+                        }`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1101,6 +1153,35 @@ export function TaskManagementView({
                   <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                     {activeBoard.name}
                   </h2>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleBoardHighlight(activeBoard)}
+                    disabled={busy}
+                    style={
+                      activeBoard.highlighted
+                        ? {
+                            color: activeBoard.color,
+                            backgroundColor: `${activeBoard.color}1A`,
+                            borderColor: `${activeBoard.color}55`,
+                          }
+                        : undefined
+                    }
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                      activeBoard.highlighted
+                        ? ''
+                        : 'border-white/10 bg-white/[0.03] text-zinc-500 hover:border-white/25 hover:text-white'
+                    }`}
+                    title={
+                      activeBoard.highlighted
+                        ? 'Remove board highlight on Home'
+                        : 'Highlight board on Home'
+                    }
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>
+                      {activeBoard.highlighted ? 'Highlighted' : 'Highlight'}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1243,7 +1324,14 @@ export function TaskManagementView({
                         style={
                           isDraggingProject
                             ? undefined
-                            : { borderColor: `${activeBoard.color}28` }
+                            : {
+                                borderColor: project.highlighted
+                                  ? `${activeBoard.color}70`
+                                  : `${activeBoard.color}28`,
+                                boxShadow: project.highlighted
+                                  ? `0 0 26px -10px ${activeBoard.color}45`
+                                  : undefined,
+                              }
                         }
                         className={`relative flex-1 rounded-2xl border p-5 flex flex-col justify-between transition-colors ${
                           isDraggingProject
@@ -1375,6 +1463,35 @@ export function TaskManagementView({
                                   )}
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleToggleProjectHighlight(project)
+                                    }
+                                    disabled={busy}
+                                    title={
+                                      project.highlighted
+                                        ? 'Remove project highlight on Home'
+                                        : 'Highlight project on Home'
+                                    }
+                                    aria-label={
+                                      project.highlighted
+                                        ? `Remove highlight from ${project.name}`
+                                        : `Highlight ${project.name} on Home`
+                                    }
+                                    style={
+                                      project.highlighted
+                                        ? { color: activeBoard.color }
+                                        : undefined
+                                    }
+                                    className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
+                                      project.highlighted
+                                        ? ''
+                                        : 'text-zinc-500 hover:text-white'
+                                    }`}
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5" />
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => startEditingProject(project)}

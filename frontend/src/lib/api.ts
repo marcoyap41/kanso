@@ -245,7 +245,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  updateBoard: (id: number, payload: { name?: string; color?: string }) =>
+  updateBoard: (
+    id: number,
+    payload: { name?: string; color?: string; highlighted?: boolean }
+  ) =>
     request<TaskBoard>(`/api/boards/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -274,7 +277,7 @@ export const api = {
 
   updateProject: (
     id: number,
-    payload: { name?: string; description?: string }
+    payload: { name?: string; description?: string; highlighted?: boolean }
   ) =>
     request<Project>(`/api/projects/${id}`, {
       method: 'PATCH',

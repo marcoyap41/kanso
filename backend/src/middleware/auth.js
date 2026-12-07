@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'kanso-mvp-secret-key-2026';
+const JWT_SECRET = process.env.JWT_SECRET;
 
 /**
  * Express middleware that validates a JWT Bearer token and attaches req.user.
