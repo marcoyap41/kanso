@@ -72,6 +72,8 @@ export interface TaskBoard {
   color: string;
   highlighted?: boolean;
   card_size?: CardSize;
+  card_scale?: number;
+  spotlight_scale?: number;
   home_x?: number | null;
   home_y?: number | null;
   spotlight_x?: number | null;

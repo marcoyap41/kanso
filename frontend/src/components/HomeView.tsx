@@ -22,7 +22,6 @@ import { api } from '@/lib/api';
 import { formatKansoDate, formatTimerClock } from '@/lib/time';
 import { FloatingBoardCard } from './FloatingBoardCard';
 import type {
-  CardSize,
   FocusSelection,
   PomodoroPhase,
   PomodoroPreset,
@@ -237,11 +236,11 @@ export function HomeView({
   const [localSpotlightPositions, setLocalSpotlightPositions] = useState<
     Record<number, { x: number; y: number } | null>
   >({});
-  const [localBoardSizes, setLocalBoardSizes] = useState<
-    Record<number, CardSize>
+  const [localHomeScales, setLocalHomeScales] = useState<
+    Record<number, number>
   >({});
-  const [localProjectSizes, setLocalProjectSizes] = useState<
-    Record<number, CardSize>
+  const [localSpotlightScales, setLocalSpotlightScales] = useState<
+    Record<number, number>
   >({});
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [togglingHighlightKey, setTogglingHighlightKey] = useState<
@@ -367,33 +366,51 @@ export function HomeView({
     0
   );
 
-  function getBoardSize(board: TaskBoard): CardSize {
-    return localBoardSizes[board.id] ?? board.card_size ?? 'md';
+  function getBoardHomeScale(board: TaskBoard): number {
+    if (Object.prototype.hasOwnProperty.call(localHomeScales, board.id)) {
+      return localHomeScales[board.id];
+    }
+    if (typeof board.card_scale === 'number' && Number.isFinite(board.card_scale)) {
+      return board.card_scale;
+    }
+    return 1.0;
   }
 
-  function getProjectSize(project: Project): CardSize {
-    return localProjectSizes[project.id] ?? project.card_size ?? 'md';
+  function getBoardSpotlightScale(board: TaskBoard): number {
+    if (Object.prototype.hasOwnProperty.call(localSpotlightScales, board.id)) {
+      return localSpotlightScales[board.id];
+    }
+    if (
+      typeof board.spotlight_scale === 'number' &&
+      Number.isFinite(board.spotlight_scale)
+    ) {
+      return board.spotlight_scale;
+    }
+    return 1.0;
   }
 
-  async function handleChangeBoardSize(board: TaskBoard, next: CardSize) {
-    if (getBoardSize(board) === next) return;
-    setLocalBoardSizes((prev) => ({ ...prev, [board.id]: next }));
+  async function handleCommitHomeScale(boardId: number, nextScale: number) {
+    const rounded = Math.round(nextScale * 100) / 100;
+    setLocalHomeScales((prev) => ({ ...prev, [boardId]: rounded }));
     try {
-      await api.updateBoard(board.id, { card_size: next });
+      await api.updateBoard(boardId, { card_scale: rounded });
       await onRefresh();
     } catch (err) {
-      console.error('Failed to update board size:', err);
+      console.error('Failed to save radial board scale:', err);
     }
   }
 
-  async function handleChangeProjectSize(project: Project, next: CardSize) {
-    if (getProjectSize(project) === next) return;
-    setLocalProjectSizes((prev) => ({ ...prev, [project.id]: next }));
+  async function handleCommitSpotlightScale(
+    boardId: number,
+    nextScale: number
+  ) {
+    const rounded = Math.round(nextScale * 100) / 100;
+    setLocalSpotlightScales((prev) => ({ ...prev, [boardId]: rounded }));
     try {
-      await api.updateProject(project.id, { card_size: next });
+      await api.updateBoard(boardId, { spotlight_scale: rounded });
       await onRefresh();
     } catch (err) {
-      console.error('Failed to update project size:', err);
+      console.error('Failed to save spotlight board scale:', err);
     }
   }
 
@@ -476,18 +493,25 @@ export function HomeView({
       ? localSpotlightPositions[board.id] !== null
       : typeof board.spotlight_x === 'number' &&
         typeof board.spotlight_y === 'number';
-    return hasHome || hasSpotlight;
+    const hasScale =
+      Math.abs(getBoardHomeScale(board) - 1.0) > 0.01 ||
+      Math.abs(getBoardSpotlightScale(board) - 1.0) > 0.01;
+    return hasHome || hasSpotlight || hasScale;
   });
 
   async function handleResetPositions() {
     if (resettingPositions) return;
     setResettingPositions(true);
     const cleared: Record<number, null> = {};
+    const resetScales: Record<number, number> = {};
     for (const b of boards) {
       cleared[b.id] = null;
+      resetScales[b.id] = 1.0;
     }
     setLocalHomePositions(cleared);
     setLocalSpotlightPositions(cleared);
+    setLocalHomeScales(resetScales);
+    setLocalSpotlightScales(resetScales);
     try {
       await Promise.all(
         boards.map((b) =>
@@ -496,12 +520,16 @@ export function HomeView({
             home_y: null,
             spotlight_x: null,
             spotlight_y: null,
+            card_scale: 1.0,
+            spotlight_scale: 1.0,
           })
         )
       );
       await onRefresh();
       setLocalHomePositions({});
       setLocalSpotlightPositions({});
+      setLocalHomeScales({});
+      setLocalSpotlightScales({});
     } catch (err) {
       console.error('Failed to reset board positions:', err);
     } finally {
@@ -747,13 +775,8 @@ export function HomeView({
                             ({ board, isBoardHighlighted, projects }, idx) => {
                               const projCount = board.projects.length;
                               const spotPos = getBoardSpotlightPos(board);
-                              const boardSize = getBoardSize(board);
-                              const spotSizeClasses =
-                                boardSize === 'sm'
-                                  ? 'min-w-[185px] max-w-[240px] px-3 py-2'
-                                  : boardSize === 'lg'
-                                    ? 'min-w-[290px] max-w-[400px] px-4 py-3.5'
-                                    : 'min-w-[230px] max-w-[320px] px-3.5 py-2.5';
+                              const spotlightScale =
+                                getBoardSpotlightScale(board);
                               return (
                                 <FloatingBoardCard
                                   key={`hl-group-${board.id}`}
@@ -762,10 +785,13 @@ export function HomeView({
                                   index={idx}
                                   dragMode={dragMode}
                                   canvasRef={canvasRef}
-                                  size={boardSize}
+                                  cardScale={spotlightScale}
                                   accentColor={board.color}
-                                  onChangeSize={(next) =>
-                                    void handleChangeBoardSize(board, next)
+                                  onCommitScale={(next) =>
+                                    void handleCommitSpotlightScale(
+                                      board.id,
+                                      next
+                                    )
                                   }
                                   onCommitPosition={(nx, ny) =>
                                     void handleCommitSpotlightPosition(
@@ -782,7 +808,7 @@ export function HomeView({
                                       ? `0 12px 32px -12px rgba(0,0,0,0.85), 0 0 26px -10px ${board.color}55`
                                       : `0 12px 32px -12px rgba(0,0,0,0.85), 0 0 20px -12px ${board.color}38`,
                                   }}
-                                  className={`${spotSizeClasses} rounded-2xl border bg-[#121216]/90 backdrop-blur-xl text-left transition-all`}
+                                  className="min-w-[230px] max-w-[320px] rounded-2xl border bg-[#121216]/90 backdrop-blur-xl px-3.5 py-2.5 text-left transition-colors"
                                 >
                                   {/* Task Board Header */}
                                   <div className="group/hl-board flex items-center justify-between gap-2">
@@ -815,15 +841,7 @@ export function HomeView({
                                         />
                                       )}
                                       <span className="min-w-0 flex flex-col">
-                                        <span
-                                          className={`font-semibold text-white leading-tight truncate ${
-                                            boardSize === 'sm'
-                                              ? 'text-[11px]'
-                                              : boardSize === 'lg'
-                                                ? 'text-sm'
-                                                : 'text-xs'
-                                          }`}
-                                        >
+                                        <span className="text-xs font-semibold text-white leading-tight truncate">
                                           {board.name}
                                         </span>
                                         {projects.length === 0 && (
@@ -873,19 +891,15 @@ export function HomeView({
                                         const openTasks = project.tasks.filter(
                                           (t) => !t.completed
                                         ).length;
-                                        const projSize =
-                                          getProjectSize(project);
 
                                         return (
                                           <div
                                             key={`hl-project-${project.id}`}
-                                            className={`group/hl-proj flex items-center gap-1 rounded-xl border border-white/[0.06] bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.07] pl-2.5 pr-1.5 transition ${
-                                              projSize === 'sm'
-                                                ? 'py-1'
-                                                : projSize === 'lg'
-                                                  ? 'py-2.5'
-                                                  : 'py-1.5'
-                                            }`}
+                                            style={{
+                                              borderColor: `${board.color}65`,
+                                              backgroundColor: `${board.color}1C`,
+                                            }}
+                                            className="group/hl-proj flex items-center gap-1 rounded-xl border hover:brightness-110 pl-2.5 pr-1.5 py-1.5 transition"
                                           >
                                             <button
                                               type="button"
@@ -912,15 +926,7 @@ export function HomeView({
                                                     color: board.color,
                                                   }}
                                                 />
-                                                <span
-                                                  className={`text-zinc-200 group-hover/hl-proj:text-white truncate ${
-                                                    projSize === 'sm'
-                                                      ? 'text-[11px] font-medium'
-                                                      : projSize === 'lg'
-                                                        ? 'text-sm font-semibold'
-                                                        : 'text-xs font-medium'
-                                                  }`}
-                                                >
+                                                <span className="text-xs font-medium text-white truncate">
                                                   {project.name}
                                                 </span>
                                               </span>
@@ -1027,31 +1033,7 @@ export function HomeView({
                         viewportWidth
                       );
                       const targetPos = getBoardHomePos(board, slot);
-                      const boardSize = getBoardSize(board);
-                      const radialGeom =
-                        boardSize === 'sm'
-                          ? {
-                              widthClass: 'w-44 p-3',
-                              marginLeft: '-88px',
-                              marginTop: '-42px',
-                              titleClass: 'text-xs',
-                              pillClass: 'px-2 py-0.5 text-[10px]',
-                            }
-                          : boardSize === 'lg'
-                            ? {
-                                widthClass: 'w-72 p-5',
-                                marginLeft: '-144px',
-                                marginTop: '-66px',
-                                titleClass: 'text-base',
-                                pillClass: 'px-3 py-1 text-xs',
-                              }
-                            : {
-                                widthClass: 'w-56 p-4',
-                                marginLeft: '-112px',
-                                marginTop: '-52px',
-                                titleClass: 'text-sm',
-                                pillClass: 'px-2.5 py-0.5 text-[11px]',
-                              };
+                      const homeScale = getBoardHomeScale(board);
                       const projectLabel = `${board.projects.length} ${
                         board.projects.length === 1 ? 'project' : 'projects'
                       }`;
@@ -1067,10 +1049,10 @@ export function HomeView({
                           index={idx}
                           dragMode={dragMode}
                           canvasRef={canvasRef}
-                          size={boardSize}
+                          cardScale={homeScale}
                           accentColor={board.color}
-                          onChangeSize={(next) =>
-                            void handleChangeBoardSize(board, next)
+                          onCommitScale={(next) =>
+                            void handleCommitHomeScale(board.id, next)
                           }
                           onCommitPosition={(nx, ny) =>
                             void handleCommitHomePosition(board.id, nx, ny)
@@ -1103,8 +1085,8 @@ export function HomeView({
                           style={{
                             left: '50%',
                             top: '50%',
-                            marginLeft: radialGeom.marginLeft,
-                            marginTop: radialGeom.marginTop,
+                            marginLeft: '-112px',
+                            marginTop: '-52px',
                             borderColor: isHovered
                               ? `${board.color}90`
                               : isHighlighted
@@ -1114,7 +1096,7 @@ export function HomeView({
                               ? `0 20px 60px rgba(0,0,0,0.75), 0 0 30px -8px ${board.color}55`
                               : '0 20px 60px rgba(0,0,0,0.75)',
                           }}
-                          className={`group/board pointer-events-auto absolute ${radialGeom.widthClass} cursor-pointer rounded-2xl border bg-[#121216]/95 hover:bg-[#191920] text-left backdrop-blur-xl transition-all`}
+                          className="group/board pointer-events-auto absolute w-56 cursor-pointer rounded-2xl border bg-[#121216]/95 hover:bg-[#191920] p-4 text-left backdrop-blur-xl transition-colors"
                         >
                           <div className="flex items-center justify-between gap-2 mb-2">
                             <span
@@ -1162,9 +1144,7 @@ export function HomeView({
                               </button>
                             </div>
                           </div>
-                          <p
-                            className={`${radialGeom.titleClass} font-bold text-white truncate`}
-                          >
+                          <p className="text-sm font-bold text-white truncate">
                             {board.name}
                           </p>
                           <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -1184,7 +1164,7 @@ export function HomeView({
                                           }
                                         : undefined
                                     }
-                                    className={`inline-flex items-center gap-1 max-w-full truncate rounded-full border ${radialGeom.pillClass} ${
+                                    className={`inline-flex items-center gap-1 max-w-full truncate rounded-full border px-2.5 py-0.5 text-[11px] ${
                                       isProjHighlighted
                                         ? 'text-white font-medium'
                                         : 'border-white/10 bg-white/[0.06] text-zinc-300'
@@ -1223,22 +1203,6 @@ export function HomeView({
                         board.projects.length === 1 ? 'project' : 'projects'
                       }`;
                       const isHighlighted = Boolean(board.highlighted);
-                      const boardSize = getBoardSize(board);
-                      const radialGeom =
-                        boardSize === 'sm'
-                          ? {
-                              titleClass: 'text-xs',
-                              pillClass: 'px-2 py-0.5 text-[10px]',
-                            }
-                          : boardSize === 'lg'
-                            ? {
-                                titleClass: 'text-base',
-                                pillClass: 'px-3 py-1 text-xs',
-                              }
-                            : {
-                                titleClass: 'text-sm',
-                                pillClass: 'px-2.5 py-0.5 text-[11px]',
-                              };
                       return (
                         <div
                           key={board.id}
@@ -1259,13 +1223,7 @@ export function HomeView({
                               ? `0 0 24px -8px ${board.color}50`
                               : undefined,
                           }}
-                          className={`cursor-pointer rounded-2xl border bg-[#121216]/95 hover:!border-white/40 text-left transition ${
-                            boardSize === 'sm'
-                              ? 'p-3'
-                              : boardSize === 'lg'
-                                ? 'sm:col-span-2 p-5'
-                                : 'p-4'
-                          }`}
+                          className="cursor-pointer rounded-2xl border bg-[#121216]/95 hover:!border-white/40 p-4 text-left transition"
                         >
                           <div className="flex items-center justify-between gap-2 mb-2">
                             <span
@@ -1309,9 +1267,7 @@ export function HomeView({
                               </button>
                             </div>
                           </div>
-                          <p
-                            className={`${radialGeom.titleClass} font-bold text-white truncate`}
-                          >
+                          <p className="text-sm font-bold text-white truncate">
                             {board.name}
                           </p>
                           <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -1331,7 +1287,7 @@ export function HomeView({
                                           }
                                         : undefined
                                     }
-                                    className={`inline-flex items-center gap-1 max-w-full truncate rounded-full border ${radialGeom.pillClass} ${
+                                    className={`inline-flex items-center gap-1 max-w-full truncate rounded-full border px-2.5 py-0.5 text-[11px] ${
                                       isProjHighlighted
                                         ? 'text-white font-medium'
                                         : 'border-white/10 bg-white/[0.06] text-zinc-300'
@@ -1401,75 +1357,34 @@ export function HomeView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <div
-                    role="group"
-                    aria-label="Board card size"
-                    className="inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-white/[0.04] p-0.5"
-                  >
-                    {(['sm', 'md', 'lg'] as const).map((opt) => {
-                      const active = getBoardSize(inspectingBoard) === opt;
-                      const label =
-                        opt === 'sm' ? 'S' : opt === 'md' ? 'M' : 'L';
-                      return (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() =>
-                            void handleChangeBoardSize(inspectingBoard, opt)
-                          }
-                          style={
-                            active
-                              ? {
-                                  backgroundColor: inspectingBoard.color,
-                                  color: '#0A0A0C',
-                                }
-                              : undefined
-                          }
-                          title={`Set board size to ${label}`}
-                          className={`h-6 min-w-[24px] rounded-full px-2 text-[10px] font-mono font-bold transition ${
-                            active
-                              ? ''
-                              : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleToggleBoardHighlight(inspectingBoard)
-                    }
-                    disabled={
-                      togglingHighlightKey === `board-${inspectingBoard.id}`
-                    }
-                    style={
-                      inspectingBoard.highlighted
-                        ? {
-                            borderColor: `${inspectingBoard.color}70`,
-                            backgroundColor: `${inspectingBoard.color}1A`,
-                            color: inspectingBoard.color,
-                          }
-                        : undefined
-                    }
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition shrink-0 ${
-                      inspectingBoard.highlighted
-                        ? ''
-                        : 'border-white/15 bg-white/[0.04] text-zinc-400 hover:border-white/35 hover:text-white'
-                    }`}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>
-                      {inspectingBoard.highlighted
-                        ? 'Highlighted'
-                        : 'Highlight'}
-                    </span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleToggleBoardHighlight(inspectingBoard)
+                  }
+                  disabled={
+                    togglingHighlightKey === `board-${inspectingBoard.id}`
+                  }
+                  style={
+                    inspectingBoard.highlighted
+                      ? {
+                          borderColor: `${inspectingBoard.color}70`,
+                          backgroundColor: `${inspectingBoard.color}1A`,
+                          color: inspectingBoard.color,
+                        }
+                      : undefined
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition shrink-0 ${
+                    inspectingBoard.highlighted
+                      ? ''
+                      : 'border-white/15 bg-white/[0.04] text-zinc-400 hover:border-white/35 hover:text-white'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {inspectingBoard.highlighted ? 'Highlighted' : 'Highlight'}
+                  </span>
+                </button>
               </div>
 
               {inspectingBoard.projects.length === 0 ? (
@@ -1502,19 +1417,6 @@ export function HomeView({
                       null;
 
                     const isProjectHighlighted = Boolean(project.highlighted);
-                    const projectSize = getProjectSize(project);
-                    const projectBoxSizeClass =
-                      projectSize === 'sm'
-                        ? 'p-4'
-                        : projectSize === 'lg'
-                          ? 'sm:col-span-2 p-6 sm:p-7'
-                          : 'p-5 sm:p-6';
-                    const projectTitleSizeClass =
-                      projectSize === 'sm'
-                        ? 'text-lg'
-                        : projectSize === 'lg'
-                          ? 'text-2xl sm:text-3xl'
-                          : 'text-xl sm:text-2xl';
 
                     return (
                       <div
@@ -1534,7 +1436,7 @@ export function HomeView({
                             ? `0 20px 60px rgba(0,0,0,0.45), 0 0 34px -10px ${inspectingBoard.color}55`
                             : '0 20px 60px rgba(0,0,0,0.45)',
                         }}
-                        className={`group/box rounded-3xl border hover:!border-white/35 ${projectBoxSizeClass} transition-all flex flex-col justify-between ${
+                        className={`group/box rounded-3xl border hover:!border-white/35 p-5 sm:p-6 transition-all flex flex-col justify-between ${
                           isProjectHighlighted
                             ? 'bg-white/[0.06] hover:bg-white/[0.075]'
                             : 'bg-white/[0.035] hover:bg-white/[0.05]'
@@ -1550,94 +1452,44 @@ export function HomeView({
                               }`}
                               style={{ backgroundColor: inspectingBoard.color }}
                             />
-                            <div className="flex items-center gap-1.5">
-                              <div
-                                role="group"
-                                aria-label={`${project.name} size`}
-                                onClick={(e) => e.stopPropagation()}
-                                className="inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-white/[0.03] p-0.5 opacity-70 group-hover/box:opacity-100 transition"
-                              >
-                                {(['sm', 'md', 'lg'] as const).map((opt) => {
-                                  const active = projectSize === opt;
-                                  const label =
-                                    opt === 'sm'
-                                      ? 'S'
-                                      : opt === 'md'
-                                        ? 'M'
-                                        : 'L';
-                                  return (
-                                    <button
-                                      key={opt}
-                                      type="button"
-                                      onClick={() =>
-                                        void handleChangeProjectSize(
-                                          project,
-                                          opt
-                                        )
-                                      }
-                                      style={
-                                        active
-                                          ? {
-                                              backgroundColor:
-                                                inspectingBoard.color,
-                                              color: '#0A0A0C',
-                                            }
-                                          : undefined
-                                      }
-                                      title={`Set ${project.name} size to ${label}`}
-                                      className={`h-5 min-w-[20px] rounded-full px-1.5 text-[10px] font-mono font-bold transition ${
-                                        active
-                                          ? ''
-                                          : 'text-zinc-500 hover:text-white'
-                                      }`}
-                                    >
-                                      {label}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleToggleProjectHighlight(project);
-                                }}
-                                disabled={
-                                  togglingHighlightKey ===
-                                  `project-${project.id}`
-                                }
-                                title={
-                                  isProjectHighlighted
-                                    ? 'Remove project highlight'
-                                    : 'Highlight project on Home'
-                                }
-                                aria-label={
-                                  isProjectHighlighted
-                                    ? `Remove highlight from ${project.name}`
-                                    : `Highlight ${project.name}`
-                                }
-                                style={
-                                  isProjectHighlighted
-                                    ? {
-                                        color: inspectingBoard.color,
-                                        borderColor: `${inspectingBoard.color}55`,
-                                        backgroundColor: `${inspectingBoard.color}18`,
-                                      }
-                                    : undefined
-                                }
-                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
-                                  isProjectHighlighted
-                                    ? ''
-                                    : 'border-white/10 bg-white/[0.03] text-zinc-500 opacity-70 group-hover/box:opacity-100 hover:border-white/30 hover:text-white'
-                                }`}
-                              >
-                                <Sparkles className="w-3 h-3" />
-                                {isProjectHighlighted && (
-                                  <span>Highlighted</span>
-                                )}
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleProjectHighlight(project);
+                              }}
+                              disabled={
+                                togglingHighlightKey ===
+                                `project-${project.id}`
+                              }
+                              title={
+                                isProjectHighlighted
+                                  ? 'Remove project highlight'
+                                  : 'Highlight project on Home'
+                              }
+                              aria-label={
+                                isProjectHighlighted
+                                  ? `Remove highlight from ${project.name}`
+                                  : `Highlight ${project.name}`
+                              }
+                              style={
+                                isProjectHighlighted
+                                  ? {
+                                      color: inspectingBoard.color,
+                                      borderColor: `${inspectingBoard.color}55`,
+                                      backgroundColor: `${inspectingBoard.color}18`,
+                                    }
+                                  : undefined
+                              }
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                                isProjectHighlighted
+                                  ? ''
+                                  : 'border-white/10 bg-white/[0.03] text-zinc-500 opacity-70 group-hover/box:opacity-100 hover:border-white/30 hover:text-white'
+                              }`}
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              {isProjectHighlighted && <span>Highlighted</span>}
+                            </button>
                           </div>
 
                           <button
@@ -1664,9 +1516,7 @@ export function HomeView({
                             className="w-full text-left group/proj focus:outline-none"
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <h3
-                                className={`${projectTitleSizeClass} font-bold tracking-[-0.02em] text-white leading-snug group-hover/proj:text-zinc-100 transition`}
-                              >
+                              <h3 className="text-xl sm:text-2xl font-bold tracking-[-0.02em] text-white leading-snug group-hover/proj:text-zinc-100 transition">
                                 {project.name}
                               </h3>
                               <span className="mt-1 rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] text-zinc-400 shrink-0">
@@ -1682,16 +1532,7 @@ export function HomeView({
                           </button>
 
                           {/* Interactive Tasks & Optional Subtasks inside Project Box */}
-                          <div
-                            className={`border-t border-white/[0.08] ${
-                              projectSize === 'sm'
-                                ? 'mt-3 pt-2.5 space-y-1.5'
-                                : projectSize === 'lg' &&
-                                    project.tasks.length > 1
-                                  ? 'mt-5 pt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5'
-                                  : 'mt-4 pt-3.5 space-y-2'
-                            }`}
-                          >
+                          <div className="mt-4 pt-3.5 border-t border-white/[0.08] space-y-2">
                             {project.tasks.length === 0 ? (
                               <p className="text-xs text-zinc-600">
                                 No tasks added yet.

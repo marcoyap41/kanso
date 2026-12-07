@@ -633,7 +633,7 @@ async function ensureOwned(table, id, userId) {
 async function fetchUserHierarchy(userId) {
   const [boardsRes, projectsRes, tasksRes, subtasksRes] = await Promise.all([
     pool.query(
-      `SELECT id, name, color, highlighted, card_size, home_x, home_y, spotlight_x, spotlight_y, position, created_at
+      `SELECT id, name, color, highlighted, card_size, card_scale, spotlight_scale, home_x, home_y, spotlight_x, spotlight_y, position, created_at
        FROM task_boards
        WHERE user_id = $1
        ORDER BY position ASC, id ASC`,
@@ -1438,7 +1438,7 @@ app.post('/api/boards', authMiddleware, async (req, res) => {
     const insertRes = await pool.query(
       `INSERT INTO task_boards (user_id, name, color, position)
        VALUES ($1, $2, $3, $4)
-       RETURNING id, name, color, highlighted, card_size, home_x, home_y, spotlight_x, spotlight_y, position, created_at`,
+       RETURNING id, name, color, highlighted, card_size, card_scale, spotlight_scale, home_x, home_y, spotlight_x, spotlight_y, position, created_at`,
       [req.user.id, name, color, max_pos + 1]
     );
 
@@ -1474,6 +1474,8 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
     color,
     highlighted,
     card_size,
+    card_scale,
+    spotlight_scale,
     home_x,
     home_y,
     spotlight_x,
@@ -1507,6 +1509,18 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
     updates.push(`card_size = $${values.length}`);
   }
 
+  if (typeof card_scale === 'number' && Number.isFinite(card_scale)) {
+    const clamped = Math.max(0.65, Math.min(1.6, Math.round(card_scale * 100) / 100));
+    values.push(clamped);
+    updates.push(`card_scale = $${values.length}`);
+  }
+
+  if (typeof spotlight_scale === 'number' && Number.isFinite(spotlight_scale)) {
+    const clamped = Math.max(0.65, Math.min(1.6, Math.round(spotlight_scale * 100) / 100));
+    values.push(clamped);
+    updates.push(`spotlight_scale = $${values.length}`);
+  }
+
   const coordFields = [
     ['home_x', home_x],
     ['home_y', home_y],
@@ -1533,7 +1547,7 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
       `UPDATE task_boards
        SET ${updates.join(', ')}
        WHERE id = $${values.length - 1} AND user_id = $${values.length}
-       RETURNING id, name, color, highlighted, card_size, home_x, home_y, spotlight_x, spotlight_y, position, created_at`,
+       RETURNING id, name, color, highlighted, card_size, card_scale, spotlight_scale, home_x, home_y, spotlight_x, spotlight_y, position, created_at`,
       values
     );
 
@@ -1639,6 +1653,18 @@ app.patch('/api/projects/:id', authMiddleware, async (req, res) => {
     }
     values.push(card_size);
     updates.push(`card_size = $${values.length}`);
+  }
+
+  if (typeof card_scale === 'number' && Number.isFinite(card_scale)) {
+    const clamped = Math.max(0.65, Math.min(1.6, Math.round(card_scale * 100) / 100));
+    values.push(clamped);
+    updates.push(`card_scale = $${values.length}`);
+  }
+
+  if (typeof spotlight_scale === 'number' && Number.isFinite(spotlight_scale)) {
+    const clamped = Math.max(0.65, Math.min(1.6, Math.round(spotlight_scale * 100) / 100));
+    values.push(clamped);
+    updates.push(`spotlight_scale = $${values.length}`);
   }
 
   if (updates.length === 0) {
