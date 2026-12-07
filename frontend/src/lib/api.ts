@@ -247,7 +247,15 @@ export const api = {
 
   updateBoard: (
     id: number,
-    payload: { name?: string; color?: string; highlighted?: boolean }
+    payload: {
+      name?: string;
+      color?: string;
+      highlighted?: boolean;
+      home_x?: number | null;
+      home_y?: number | null;
+      spotlight_x?: number | null;
+      spotlight_y?: number | null;
+    }
   ) =>
     request<TaskBoard>(`/api/boards/${id}`, {
       method: 'PATCH',

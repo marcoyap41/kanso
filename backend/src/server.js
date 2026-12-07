@@ -633,7 +633,7 @@ async function ensureOwned(table, id, userId) {
 async function fetchUserHierarchy(userId) {
   const [boardsRes, projectsRes, tasksRes, subtasksRes] = await Promise.all([
     pool.query(
-      `SELECT id, name, color, highlighted, position, created_at
+      `SELECT id, name, color, highlighted, home_x, home_y, spotlight_x, spotlight_y, position, created_at
        FROM task_boards
        WHERE user_id = $1
        ORDER BY position ASC, id ASC`,
@@ -1438,7 +1438,7 @@ app.post('/api/boards', authMiddleware, async (req, res) => {
     const insertRes = await pool.query(
       `INSERT INTO task_boards (user_id, name, color, position)
        VALUES ($1, $2, $3, $4)
-       RETURNING id, name, color, highlighted, position, created_at`,
+       RETURNING id, name, color, highlighted, home_x, home_y, spotlight_x, spotlight_y, position, created_at`,
       [req.user.id, name, color, max_pos + 1]
     );
 
@@ -1469,7 +1469,8 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
   const boardId = parseId(req.params.id);
   if (!boardId) return res.status(400).json({ error: 'Invalid board ID' });
 
-  const { name, color, highlighted } = req.body || {};
+  const { name, color, highlighted, home_x, home_y, spotlight_x, spotlight_y } =
+    req.body || {};
   const updates = [];
   const values = [];
 
@@ -1490,6 +1491,22 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
     updates.push(`highlighted = $${values.length}`);
   }
 
+  const coordFields = [
+    ['home_x', home_x],
+    ['home_y', home_y],
+    ['spotlight_x', spotlight_x],
+    ['spotlight_y', spotlight_y],
+  ];
+  for (const [col, val] of coordFields) {
+    if (val === null) {
+      values.push(null);
+      updates.push(`${col} = $${values.length}`);
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      values.push(Math.round(val * 100) / 100);
+      updates.push(`${col} = $${values.length}`);
+    }
+  }
+
   if (updates.length === 0) {
     return res.status(400).json({ error: 'No valid update fields provided' });
   }
@@ -1500,7 +1517,7 @@ app.patch('/api/boards/:id', authMiddleware, async (req, res) => {
       `UPDATE task_boards
        SET ${updates.join(', ')}
        WHERE id = $${values.length - 1} AND user_id = $${values.length}
-       RETURNING id, name, color, highlighted, position, created_at`,
+       RETURNING id, name, color, highlighted, home_x, home_y, spotlight_x, spotlight_y, position, created_at`,
       values
     );
 

@@ -61,11 +61,19 @@ async function initDb() {
       name VARCHAR(120) NOT NULL,
       color VARCHAR(32) NOT NULL DEFAULT '#FFFFFF',
       highlighted BOOLEAN NOT NULL DEFAULT FALSE,
+      home_x DOUBLE PRECISION,
+      home_y DOUBLE PRECISION,
+      spotlight_x DOUBLE PRECISION,
+      spotlight_y DOUBLE PRECISION,
       position INTEGER NOT NULL DEFAULT 0,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
 
     ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS highlighted BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS home_x DOUBLE PRECISION;
+    ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS home_y DOUBLE PRECISION;
+    ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS spotlight_x DOUBLE PRECISION;
+    ALTER TABLE task_boards ADD COLUMN IF NOT EXISTS spotlight_y DOUBLE PRECISION;
 
     CREATE TABLE IF NOT EXISTS projects (
       id SERIAL PRIMARY KEY,

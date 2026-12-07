@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Layers,
+  Move,
   Pause,
   Play,
   RotateCcw,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatKansoDate, formatTimerClock } from '@/lib/time';
+import { FloatingBoardCard } from './FloatingBoardCard';
 import type {
   FocusSelection,
   PomodoroPhase,
@@ -226,6 +228,15 @@ export function HomeView({
   const [setTimerOpen, setSetTimerOpen] = useState(false);
   const [hoveredBoardId, setHoveredBoardId] = useState<number | null>(null);
   const [highlightPickerOpen, setHighlightPickerOpen] = useState(false);
+  const [dragMode, setDragMode] = useState(false);
+  const [resettingPositions, setResettingPositions] = useState(false);
+  const [localHomePositions, setLocalHomePositions] = useState<
+    Record<number, { x: number; y: number } | null>
+  >({});
+  const [localSpotlightPositions, setLocalSpotlightPositions] = useState<
+    Record<number, { x: number; y: number } | null>
+  >({});
+  const canvasRef = useRef<HTMLDivElement | null>(null);
   const [togglingHighlightKey, setTogglingHighlightKey] = useState<
     string | null
   >(null);
@@ -259,19 +270,31 @@ export function HomeView({
       setBoardsSpreadOpen(false);
       setInspectingBoardId(null);
       setHighlightPickerOpen(false);
+      setDragMode(false);
     } else {
       setOpenPathDropdown(null);
     }
   }, [isWorkingMode]);
 
   useEffect(() => {
-    if (!highlightPickerOpen) return;
+    if (inspectingBoardId !== null) {
+      setDragMode(false);
+    }
+  }, [inspectingBoardId]);
+
+  useEffect(() => {
+    if (!highlightPickerOpen && !dragMode) return;
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setHighlightPickerOpen(false);
+      if (e.key !== 'Escape') return;
+      if (highlightPickerOpen) {
+        setHighlightPickerOpen(false);
+      } else if (dragMode) {
+        setDragMode(false);
+      }
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [highlightPickerOpen]);
+  }, [highlightPickerOpen, dragMode]);
 
   useEffect(() => {
     setOpenPathDropdown(null);
@@ -324,14 +347,130 @@ export function HomeView({
     }
   }
 
-  const highlightedBoards = boards.filter((b) => Boolean(b.highlighted));
-  const highlightedProjects = boards.flatMap((board) =>
-    board.projects
-      .filter((p) => Boolean(p.highlighted))
-      .map((project) => ({ board, project }))
+  const highlightedGroups = boards
+    .map((board) => ({
+      board,
+      isBoardHighlighted: Boolean(board.highlighted),
+      projects: board.projects.filter((p) => Boolean(p.highlighted)),
+    }))
+    .filter((group) => group.isBoardHighlighted || group.projects.length > 0);
+  const totalHighlighted = highlightedGroups.reduce(
+    (sum, group) =>
+      sum + (group.isBoardHighlighted ? 1 : 0) + group.projects.length,
+    0
   );
-  const totalHighlighted =
-    highlightedBoards.length + highlightedProjects.length;
+
+  function getBoardHomePos(
+    board: TaskBoard,
+    defaultSlot: { x: number; y: number }
+  ): { x: number; y: number } {
+    if (Object.prototype.hasOwnProperty.call(localHomePositions, board.id)) {
+      return localHomePositions[board.id] ?? defaultSlot;
+    }
+    if (typeof board.home_x === 'number' && typeof board.home_y === 'number') {
+      return { x: board.home_x, y: board.home_y };
+    }
+    return defaultSlot;
+  }
+
+  function getBoardSpotlightPos(board: TaskBoard): { x: number; y: number } {
+    if (
+      Object.prototype.hasOwnProperty.call(localSpotlightPositions, board.id)
+    ) {
+      return localSpotlightPositions[board.id] ?? { x: 0, y: 0 };
+    }
+    if (
+      typeof board.spotlight_x === 'number' &&
+      typeof board.spotlight_y === 'number'
+    ) {
+      return { x: board.spotlight_x, y: board.spotlight_y };
+    }
+    return { x: 0, y: 0 };
+  }
+
+  async function handleCommitHomePosition(
+    boardId: number,
+    nextX: number,
+    nextY: number
+  ) {
+    setLocalHomePositions((prev) => ({
+      ...prev,
+      [boardId]: { x: nextX, y: nextY },
+    }));
+    try {
+      await api.updateBoard(boardId, { home_x: nextX, home_y: nextY });
+      await onRefresh();
+    } catch (err) {
+      console.error('Failed to save board position:', err);
+    }
+  }
+
+  async function handleCommitSpotlightPosition(
+    boardId: number,
+    nextX: number,
+    nextY: number
+  ) {
+    setLocalSpotlightPositions((prev) => ({
+      ...prev,
+      [boardId]: { x: nextX, y: nextY },
+    }));
+    try {
+      await api.updateBoard(boardId, {
+        spotlight_x: nextX,
+        spotlight_y: nextY,
+      });
+      await onRefresh();
+    } catch (err) {
+      console.error('Failed to save spotlight position:', err);
+    }
+  }
+
+  const hasCustomPositions = boards.some((board) => {
+    const hasHome = Object.prototype.hasOwnProperty.call(
+      localHomePositions,
+      board.id
+    )
+      ? localHomePositions[board.id] !== null
+      : typeof board.home_x === 'number' && typeof board.home_y === 'number';
+    const hasSpotlight = Object.prototype.hasOwnProperty.call(
+      localSpotlightPositions,
+      board.id
+    )
+      ? localSpotlightPositions[board.id] !== null
+      : typeof board.spotlight_x === 'number' &&
+        typeof board.spotlight_y === 'number';
+    return hasHome || hasSpotlight;
+  });
+
+  async function handleResetPositions() {
+    if (resettingPositions) return;
+    setResettingPositions(true);
+    const cleared: Record<number, null> = {};
+    for (const b of boards) {
+      cleared[b.id] = null;
+    }
+    setLocalHomePositions(cleared);
+    setLocalSpotlightPositions(cleared);
+    try {
+      await Promise.all(
+        boards.map((b) =>
+          api.updateBoard(b.id, {
+            home_x: null,
+            home_y: null,
+            spotlight_x: null,
+            spotlight_y: null,
+          })
+        )
+      );
+      await onRefresh();
+      setLocalHomePositions({});
+      setLocalSpotlightPositions({});
+    } catch (err) {
+      console.error('Failed to reset board positions:', err);
+    } finally {
+      setResettingPositions(false);
+    }
+  }
 
   // Reset slot-machine reel whenever switching inspected boards
   useEffect(() => {
@@ -379,7 +518,51 @@ export function HomeView({
   }
 
   return (
-    <div className="relative flex flex-col items-center justify-center min-h-[calc(100vh-96px)] px-6 py-10 overflow-hidden">
+    <div
+      ref={canvasRef}
+      className="relative flex flex-col items-center justify-center min-h-[calc(100vh-96px)] px-6 py-10 overflow-hidden"
+    >
+      {!isWorkingMode && !inspectingBoard && boards.length > 0 && (
+        <div className="absolute top-5 right-6 sm:top-7 sm:right-10 z-30 flex items-center gap-2">
+          <AnimatePresence>
+            {dragMode && hasCustomPositions && (
+              <motion.button
+                key="reset-positions-btn"
+                type="button"
+                initial={{ opacity: 0, x: 8 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 8 }}
+                disabled={resettingPositions}
+                onClick={() => void handleResetPositions()}
+                title="Reset all board positions to default"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.05] hover:border-white/35 hover:text-white px-3.5 py-2 text-xs font-medium text-zinc-300 backdrop-blur-xl transition disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset</span>
+              </motion.button>
+            )}
+          </AnimatePresence>
+          <button
+            type="button"
+            onClick={() => setDragMode((prev) => !prev)}
+            aria-pressed={dragMode}
+            title={
+              dragMode
+                ? 'Exit Drag Mode'
+                : 'Drag and throw task boards to reposition them'
+            }
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-medium backdrop-blur-xl transition-all ${
+              dragMode
+                ? 'border-white/60 bg-white text-[#0A0A0C] shadow-[0_0_24px_rgba(255,255,255,0.28)]'
+                : 'border-white/15 bg-white/[0.04] text-zinc-400 hover:border-white/35 hover:text-white'
+            }`}
+          >
+            <Move className="w-3.5 h-3.5" />
+            <span>{dragMode ? 'Done dragging' : 'Drag mode'}</span>
+          </button>
+        </div>
+      )}
+
       {isWorkingMode && (
         <button
           type="button"
@@ -500,7 +683,7 @@ export function HomeView({
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 8 }}
                     transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                    className="mt-8 w-full max-w-2xl flex flex-col items-center"
+                    className="mt-8 w-full max-w-3xl flex flex-col items-center"
                   >
                     {totalHighlighted > 0 ? (
                       <>
@@ -522,137 +705,186 @@ export function HomeView({
                           </button>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-center gap-2.5">
-                          {highlightedBoards.map((board) => {
-                            const projCount = board.projects.length;
-                            return (
-                              <div
-                                key={`hl-board-${board.id}`}
-                                style={{
-                                  borderColor: `${board.color}60`,
-                                  boxShadow: `0 12px 32px -12px rgba(0,0,0,0.85), 0 0 24px -10px ${board.color}55`,
-                                }}
-                                className="group/hl inline-flex items-center gap-1.5 rounded-2xl border bg-[#121216]/90 hover:bg-[#181820] pl-3.5 pr-2 py-2 backdrop-blur-xl transition-all"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => setInspectingBoardId(board.id)}
-                                  className="inline-flex items-center gap-2.5 text-left"
-                                >
-                                  <span
-                                    className="flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-                                    style={{
-                                      backgroundColor: `${board.color}20`,
-                                    }}
-                                  >
-                                    <Sparkles
-                                      className="w-3 h-3"
-                                      style={{ color: board.color }}
-                                    />
-                                  </span>
-                                  <span className="flex flex-col">
-                                    <span className="text-xs font-semibold text-white leading-tight max-w-[160px] truncate">
-                                      {board.name}
-                                    </span>
-                                    <span className="text-[10px] font-mono text-zinc-500 leading-tight mt-0.5">
-                                      Board · {projCount}{' '}
-                                      {projCount === 1 ? 'project' : 'projects'}
-                                    </span>
-                                  </span>
-                                  <ArrowRight className="w-3.5 h-3.5 text-zinc-500 group-hover/hl:text-white group-hover/hl:translate-x-0.5 transition ml-1" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleToggleBoardHighlight(board);
-                                  }}
-                                  disabled={
-                                    togglingHighlightKey === `board-${board.id}`
+                        <div className="flex flex-wrap items-start justify-center gap-3 w-full">
+                          {highlightedGroups.map(
+                            ({ board, isBoardHighlighted, projects }, idx) => {
+                              const projCount = board.projects.length;
+                              const spotPos = getBoardSpotlightPos(board);
+                              return (
+                                <FloatingBoardCard
+                                  key={`hl-group-${board.id}`}
+                                  targetX={spotPos.x}
+                                  targetY={spotPos.y}
+                                  index={idx}
+                                  dragMode={dragMode}
+                                  canvasRef={canvasRef}
+                                  onCommitPosition={(nx, ny) =>
+                                    void handleCommitSpotlightPosition(
+                                      board.id,
+                                      nx,
+                                      ny
+                                    )
                                   }
-                                  title={`Remove ${board.name} from highlights`}
-                                  aria-label={`Remove ${board.name} from highlights`}
-                                  className="rounded-lg p-1 text-zinc-600 opacity-0 group-hover/hl:opacity-100 hover:bg-white/10 hover:text-zinc-200 transition"
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
-                              </div>
-                            );
-                          })}
-
-                          {highlightedProjects.map(({ board, project }) => {
-                            const defaultTask =
-                              project.tasks.find((t) => !t.completed) ||
-                              project.tasks[0] ||
-                              null;
-                            const openTasks = project.tasks.filter(
-                              (t) => !t.completed
-                            ).length;
-
-                            return (
-                              <div
-                                key={`hl-project-${project.id}`}
-                                style={{
-                                  borderColor: `${board.color}55`,
-                                  boxShadow: `0 12px 32px -12px rgba(0,0,0,0.85), 0 0 22px -10px ${board.color}45`,
-                                }}
-                                className="group/hl inline-flex items-center gap-1.5 rounded-2xl border bg-[#121216]/90 hover:bg-[#181820] pl-3.5 pr-2 py-2 backdrop-blur-xl transition-all"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (defaultTask) {
-                                      onChooseFocusForWork({
-                                        boardId: board.id,
-                                        projectId: project.id,
-                                        taskId: defaultTask.id,
-                                        subtaskId: null,
-                                      });
-                                    } else {
-                                      setInspectingBoardId(board.id);
-                                    }
+                                  style={{
+                                    borderColor: isBoardHighlighted
+                                      ? `${board.color}65`
+                                      : `${board.color}42`,
+                                    boxShadow: isBoardHighlighted
+                                      ? `0 12px 32px -12px rgba(0,0,0,0.85), 0 0 26px -10px ${board.color}55`
+                                      : `0 12px 32px -12px rgba(0,0,0,0.85), 0 0 20px -12px ${board.color}38`,
                                   }}
-                                  className="inline-flex items-center gap-2.5 text-left"
+                                  className="min-w-[230px] max-w-[320px] rounded-2xl border bg-[#121216]/90 backdrop-blur-xl px-3.5 py-2.5 text-left transition-colors"
                                 >
-                                  <span
-                                    className="h-2.5 w-2.5 rounded-full shrink-0"
-                                    style={{
-                                      backgroundColor: board.color,
-                                      boxShadow: `0 0 8px ${board.color}90`,
-                                    }}
-                                  />
-                                  <span className="flex flex-col">
-                                    <span className="text-[10px] font-mono text-zinc-500 leading-tight max-w-[160px] truncate">
-                                      {board.name}
-                                    </span>
-                                    <span className="text-xs font-semibold text-white leading-tight mt-0.5 max-w-[160px] truncate">
-                                      {project.name}
-                                    </span>
-                                  </span>
-                                  <span className="rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-mono text-zinc-400">
-                                    {openTasks} left
-                                  </span>
-                                  <Play className="w-3 h-3 text-zinc-500 group-hover/hl:text-white fill-current transition" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleToggleProjectHighlight(project);
-                                  }}
-                                  disabled={
-                                    togglingHighlightKey ===
-                                    `project-${project.id}`
-                                  }
-                                  title={`Remove ${project.name} from highlights`}
-                                  aria-label={`Remove ${project.name} from highlights`}
-                                  className="rounded-lg p-1 text-zinc-600 opacity-0 group-hover/hl:opacity-100 hover:bg-white/10 hover:text-zinc-200 transition"
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
-                              </div>
-                            );
-                          })}
+                                  {/* Task Board Header */}
+                                  <div className="group/hl-board flex items-center justify-between gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setInspectingBoardId(board.id)
+                                      }
+                                      className="flex-1 min-w-0 inline-flex items-center gap-2.5 text-left"
+                                    >
+                                      {isBoardHighlighted ? (
+                                        <span
+                                          className="flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+                                          style={{
+                                            backgroundColor: `${board.color}20`,
+                                          }}
+                                        >
+                                          <Sparkles
+                                            className="w-3 h-3"
+                                            style={{ color: board.color }}
+                                          />
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className="h-2.5 w-2.5 rounded-full shrink-0 ml-1"
+                                          style={{
+                                            backgroundColor: board.color,
+                                            boxShadow: `0 0 8px ${board.color}85`,
+                                          }}
+                                        />
+                                      )}
+                                      <span className="min-w-0 flex flex-col">
+                                        <span className="text-xs font-semibold text-white leading-tight truncate">
+                                          {board.name}
+                                        </span>
+                                        {projects.length === 0 && (
+                                          <span className="text-[10px] font-mono text-zinc-500 leading-tight mt-0.5">
+                                            Board · {projCount}{' '}
+                                            {projCount === 1
+                                              ? 'project'
+                                              : 'projects'}
+                                          </span>
+                                        )}
+                                      </span>
+                                      <ArrowRight className="w-3.5 h-3.5 text-zinc-500 group-hover/hl-board:text-white group-hover/hl-board:translate-x-0.5 transition ml-auto shrink-0" />
+                                    </button>
+
+                                    {isBoardHighlighted && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleToggleBoardHighlight(
+                                            board
+                                          );
+                                        }}
+                                        disabled={
+                                          togglingHighlightKey ===
+                                          `board-${board.id}`
+                                        }
+                                        title={`Remove ${board.name} from highlights`}
+                                        aria-label={`Remove ${board.name} from highlights`}
+                                        className="rounded-lg p-1 text-zinc-600 opacity-0 group-hover/hl-board:opacity-100 hover:bg-white/10 hover:text-zinc-200 transition shrink-0"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {/* Highlighted Projects grouped under this Task Board */}
+                                  {projects.length > 0 && (
+                                    <div className="mt-2.5 pt-2 border-t border-white/[0.07] space-y-1.5">
+                                      {projects.map((project) => {
+                                        const defaultTask =
+                                          project.tasks.find(
+                                            (t) => !t.completed
+                                          ) ||
+                                          project.tasks[0] ||
+                                          null;
+                                        const openTasks = project.tasks.filter(
+                                          (t) => !t.completed
+                                        ).length;
+
+                                        return (
+                                          <div
+                                            key={`hl-project-${project.id}`}
+                                            className="group/hl-proj flex items-center gap-1 rounded-xl border border-white/[0.06] bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.07] pl-2.5 pr-1.5 py-1.5 transition"
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                if (defaultTask) {
+                                                  onChooseFocusForWork({
+                                                    boardId: board.id,
+                                                    projectId: project.id,
+                                                    taskId: defaultTask.id,
+                                                    subtaskId: null,
+                                                  });
+                                                } else {
+                                                  setInspectingBoardId(
+                                                    board.id
+                                                  );
+                                                }
+                                              }}
+                                              className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left"
+                                            >
+                                              <span className="inline-flex items-center gap-1.5 min-w-0">
+                                                <Sparkles
+                                                  className="w-2.5 h-2.5 shrink-0"
+                                                  style={{
+                                                    color: board.color,
+                                                  }}
+                                                />
+                                                <span className="text-xs font-medium text-zinc-200 group-hover/hl-proj:text-white truncate">
+                                                  {project.name}
+                                                </span>
+                                              </span>
+                                              <span className="inline-flex items-center gap-1.5 shrink-0">
+                                                <span className="rounded-full border border-white/10 bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
+                                                  {openTasks} left
+                                                </span>
+                                                <Play className="w-2.5 h-2.5 text-zinc-500 group-hover/hl-proj:text-white fill-current transition" />
+                                              </span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleToggleProjectHighlight(
+                                                  project
+                                                );
+                                              }}
+                                              disabled={
+                                                togglingHighlightKey ===
+                                                `project-${project.id}`
+                                              }
+                                              title={`Remove ${project.name} from highlights`}
+                                              aria-label={`Remove ${project.name} from highlights`}
+                                              className="rounded-md p-1 text-zinc-600 opacity-0 group-hover/hl-proj:opacity-100 hover:bg-white/10 hover:text-zinc-200 transition shrink-0"
+                                            >
+                                              <X className="w-2.5 h-2.5" />
+                                            </button>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </FloatingBoardCard>
+                              );
+                            }
+                          )}
                         </div>
                       </>
                     ) : (
@@ -714,53 +946,6 @@ export function HomeView({
                 <>
                   {/* Desktop radial spread */}
                   <div className="hidden lg:block pointer-events-none absolute inset-0 z-10">
-                    {/* Colored radial connection lines from center Play button to each board */}
-                    <svg
-                      className="pointer-events-none absolute left-1/2 top-1/2 w-[1px] h-[1px] overflow-visible"
-                      aria-hidden="true"
-                    >
-                      {boards.slice(0, 5).map((board, idx, list) => {
-                        const slot = getRadialSlot(
-                          idx,
-                          list.length,
-                          effectiveNameLen,
-                          viewportWidth
-                        );
-                        const isHovered = hoveredBoardId === board.id;
-                        const isHighlighted = Boolean(board.highlighted);
-
-                        return (
-                          <motion.line
-                            key={`tether-${board.id}`}
-                            x1={0}
-                            y1={44}
-                            x2={slot.x}
-                            y2={slot.y}
-                            stroke={board.color}
-                            strokeWidth={
-                              isHovered ? 2 : isHighlighted ? 1.6 : 1.25
-                            }
-                            strokeDasharray="4 5"
-                            strokeLinecap="round"
-                            initial={{ pathLength: 0, opacity: 0 }}
-                            animate={{
-                              pathLength: 1,
-                              opacity: isHovered
-                                ? 0.8
-                                : isHighlighted
-                                  ? 0.55
-                                  : 0.28,
-                            }}
-                            exit={{ opacity: 0 }}
-                            transition={{
-                              duration: 0.35,
-                              delay: idx * 0.04,
-                            }}
-                          />
-                        );
-                      })}
-                    </svg>
-
                     {boards.slice(0, 5).map((board, idx, list) => {
                       const slot = getRadialSlot(
                         idx,
@@ -768,6 +953,7 @@ export function HomeView({
                         effectiveNameLen,
                         viewportWidth
                       );
+                      const targetPos = getBoardHomePos(board, slot);
                       const projectLabel = `${board.projects.length} ${
                         board.projects.length === 1 ? 'project' : 'projects'
                       }`;
@@ -775,8 +961,23 @@ export function HomeView({
                       const isHighlighted = Boolean(board.highlighted);
 
                       return (
-                        <motion.div
+                        <FloatingBoardCard
                           key={board.id}
+                          targetX={targetPos.x}
+                          targetY={targetPos.y}
+                          radialOrigin
+                          index={idx}
+                          dragMode={dragMode}
+                          canvasRef={canvasRef}
+                          onCommitPosition={(nx, ny) =>
+                            void handleCommitHomePosition(board.id, nx, ny)
+                          }
+                          tether={{
+                            color: board.color,
+                            isHovered,
+                            isHighlighted,
+                            delay: idx * 0.04,
+                          }}
                           role="button"
                           tabIndex={0}
                           onClick={() => {
@@ -796,31 +997,6 @@ export function HomeView({
                               prev === board.id ? null : prev
                             )
                           }
-                          initial={{
-                            x: 0,
-                            y: 0,
-                            scale: 0.35,
-                            opacity: 0,
-                          }}
-                          animate={{
-                            x: slot.x,
-                            y: slot.y,
-                            scale: 1,
-                            opacity: 1,
-                          }}
-                          exit={{
-                            x: 0,
-                            y: 0,
-                            scale: 0.35,
-                            opacity: 0,
-                          }}
-                          transition={{
-                            type: 'spring',
-                            stiffness: 270,
-                            damping: 22,
-                            delay: idx * 0.04,
-                          }}
-                          whileHover={{ scale: 1.05 }}
                           style={{
                             left: '50%',
                             top: '50%',
@@ -925,7 +1101,7 @@ export function HomeView({
                               </span>
                             )}
                           </div>
-                        </motion.div>
+                        </FloatingBoardCard>
                       );
                     })}
                   </div>

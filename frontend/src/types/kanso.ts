@@ -68,6 +68,10 @@ export interface TaskBoard {
   name: string;
   color: string;
   highlighted?: boolean;
+  home_x?: number | null;
+  home_y?: number | null;
+  spotlight_x?: number | null;
+  spotlight_y?: number | null;
   position: number;
   created_at?: string;
   projects: Project[];
